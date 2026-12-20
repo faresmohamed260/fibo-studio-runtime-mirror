@@ -1,0 +1,130 @@
+name: Publish verified Python wheel batch
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-python-wheels-batch-3
+  cancel-in-progress: false
+jobs:
+  mirror:
+    if: github.repository == 'faresmohamed260/fibo-studio-runtime-mirror' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify whole-wheel terms, publish, and test public downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: python-wheels-batch-3
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          mkdir stage
+          python - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from email.parser import BytesParser
+          from pathlib import Path, PurePosixPath
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+          from zipfile import ZipFile
+          import hashlib, io, json, re
+          
+          entries = json.loads(r'''[{"n":"accelerate-1.12.0-py3-none-any.whl","b":380935,"sha":"3e2091cd341423207e2f084a6654b1efcd250dc326f2a37d6dde446e07cabb11","s":"https://files.pythonhosted.org/packages/9f/d2/c581486aa6c4fbd7394c23c47b83fa1a919d34194e16944241daf9e762dd/accelerate-1.12.0-py3-none-any.whl","ex":"Apache-2.0","classifier":"License :: OSI Approved :: Apache Software License"},{"n":"colorama-0.4.6-py2.py3-none-any.whl","b":25335,"sha":"4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6","s":"https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl","ex":"BSD-3-Clause","classifier":"License :: OSI Approved :: BSD License"},{"n":"gguf-0.19.0-py3-none-any.whl","b":118475,"sha":"70bcd10edfe697fb2dad6e40af2234b9d8ece9a41a99761405121ebda1c3c1cd","s":"https://files.pythonhosted.org/packages/b3/bb/d71d6da82763528c2c2ed6b59a9d6142c6595545a4c448e2085d155e88c2/gguf-0.19.0-py3-none-any.whl","ex":"MIT","classifier":"License :: OSI Approved :: MIT License"},{"n":"idna-3.10-py3-none-any.whl","b":70442,"sha":"946d195a0d259cbba61165e88e65941f16e9b36ea6ddb97f00452bae8b1287d3","s":"https://files.pythonhosted.org/packages/76/c6/c88e154df9c4e1a2a66ccf0005a88dfb2650c1dffb6f5ce603dfbd452ce3/idna-3.10-py3-none-any.whl","ex":"BSD-3-Clause","classifier":"License :: OSI Approved :: BSD License"},{"n":"jinja2-3.1.6-py3-none-any.whl","b":134899,"sha":"85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67","s":"https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl","ex":"BSD-3-Clause","classifier":"License :: OSI Approved :: BSD License"},{"n":"kornia_rs-0.2.0-cp312-cp312-win_amd64.whl","b":4341139,"sha":"1a222a68555d1b974f0a96694ed2d3965d0e084860da1ba2d7fcffc541bd9b36","s":"https://files.pythonhosted.org/packages/4d/14/a1863c42b142fa7018105e7ef028b700a04c86a7a221d67e83fe2697ff31/kornia_rs-0.2.0-cp312-cp312-win_amd64.whl","ex":"Apache-2.0","classifier":"License :: OSI Approved :: Apache Software License"},{"n":"loguru-0.7.3-py3-none-any.whl","b":61595,"sha":"31a33c10c8e1e10422bfd431aeb5d351c7cf7fa671e3c4df004162264b28220c","s":"https://files.pythonhosted.org/packages/0c/29/0348de65b8cc732daa3e33e67806420b2ae89bdce2b04af740289c5c6c8c/loguru-0.7.3-py3-none-any.whl","ex":"MIT","classifier":"License :: OSI Approved :: MIT License"},{"n":"markdown_it_py-4.4.0-py3-none-any.whl","b":100181,"sha":"54aabf22be5c222fb6267aa11bed4c616658c7cee1ba0dc9bd87a1e3258395ad","s":"https://files.pythonhosted.org/packages/18/9e/fe8e0e95757f448e97099819bdfcd0efeea28b85abb4944c13fa9165fe16/markdown_it_py-4.4.0-py3-none-any.whl","ex":"MIT","classifier":"License :: OSI Approved :: MIT License"},{"n":"mdurl-0.1.2-py3-none-any.whl","b":9979,"sha":"84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8","s":"https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl","ex":"MIT","classifier":"License :: OSI Approved :: MIT License"},{"n":"mpmath-1.3.0-py3-none-any.whl","b":536198,"sha":"a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c","s":"https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl","ex":"BSD-3-Clause","classifier":"License :: OSI Approved :: BSD License"},{"n":"omegaconf-2.3.0-py3-none-any.whl","b":79500,"sha":"7b4df175cdb08ba400f45cae3bdcae7ba8365db4d165fc65fd04b050ab63b46b","s":"https://files.pythonhosted.org/packages/e3/94/1843518e420fa3ed6919835845df698c7e27e183cb997394e4a670973a65/omegaconf-2.3.0-py3-none-any.whl","ex":"BSD-3-Clause","classifier":"License :: OSI Approved :: BSD License"},{"n":"safetensors-0.8.0-cp310-abi3-win_amd64.whl","b":355540,"sha":"096ec1a98435df7beb08853bb5aa9081a84f23d0adc67ed1a0a10550f608373f","s":"https://files.pythonhosted.org/packages/1b/6d/3fba214c1e5e0f69991677ec3bc17023f0421776975e1de0c682dca475e2/safetensors-0.8.0-cp310-abi3-win_amd64.whl","ex":"Apache-2.0","classifier":"License :: OSI Approved :: Apache Software License"},{"n":"sympy-1.14.0-py3-none-any.whl","b":6299353,"sha":"e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5","s":"https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl","ex":"BSD-3-Clause","classifier":"License :: OSI Approved :: BSD License"},{"n":"tokenizers-0.23.3-cp310-abi3-win_amd64.whl","b":2872101,"sha":"1f0823bb00c5fdc98e487354d54dd55a03848d61a1a0bf29a68c77f24f3b26c3","s":"https://files.pythonhosted.org/packages/d1/6c/24f074c9a0efb98e61b20aafe6b2641922d5db24e447d5d6daffd9e17555/tokenizers-0.23.3-cp310-abi3-win_amd64.whl","ex":"Apache-2.0","classifier":"License :: OSI Approved :: Apache Software License"},{"n":"torchsde-0.2.6-py3-none-any.whl","b":61232,"sha":"19bf7ff02eec7e8e46ba1cdb4aa0f9db1c51d492524a16975234b467f7fc463b","s":"https://files.pythonhosted.org/packages/dd/1f/b67ebd7e19ffe259f05d3cf4547326725c3113d640c277030be3e9998d6f/torchsde-0.2.6-py3-none-any.whl","ex":"Apache-2.0","classifier":"License :: OSI Approved :: Apache Software License"}]''')
+          allowed = {"MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "PSF-2.0",
+                     "Apache-2.0 AND MIT", "Apache-2.0 OR BSD-2-Clause", "MIT-CMU",
+                     "Apache-2.0 AND CNRI-Python", "ISC", "CC0-1.0 OR Apache-2.0"}
+          
+
+          def verify(row):
+              name = row["n"]
+              try:
+                  assert re.fullmatch(r"[A-Za-z0-9_.+-]+\.whl", name)
+                  assert row["ex"] in allowed and row["b"] < 50_000_000
+                  assert urlsplit(row["s"]).netloc == "files.pythonhosted.org"
+                  with urlopen(row["s"], timeout=20) as r:
+                      assert urlsplit(r.geturl()).netloc == "files.pythonhosted.org"
+                      body = r.read(row["b"] + 1)
+                  assert len(body) == row["b"] and hashlib.sha256(body).hexdigest() == row["sha"], "file identity mismatch"
+                  with ZipFile(io.BytesIO(body)) as z:
+                      locations = [x for x in z.infolist() if x.filename.count("/") == 1 and x.filename.endswith(".dist-info/METADATA")]
+                      assert len(locations) == 1 and locations[0].file_size <= 500_000, "unexpected METADATA"
+                      loc = locations[0]
+                      m = BytesParser().parsebytes(z.read(loc))
+                      modern = m.get_all("License-Expression", [])
+                      if modern:
+                          assert modern == [row["ex"]], "whole-wheel license conflicts with publisher metadata"
+                      assert row["classifier"] in m.get_all("Classifier", []), "wheel classifier differs from publisher declaration"
+                      declared = m.get_all("License-File", [])
+                      root = loc.filename.rsplit("/", 1)[0] + "/"
+                      candidates = [(declared_name, True) for declared_name in declared]
+                      if not candidates:
+                          candidates = [(x.filename, False) for x in z.infolist()
+                                        if (x.filename.startswith(root) or "/" not in x.filename)
+                                        and re.match(r"^(licen[cs]e|copying)(?:[._-]|$)", PurePosixPath(x.filename).name, re.I)]
+                      assert candidates, "no whole-wheel license notice located"
+                      notice_matched = False
+                      for item, from_metadata in candidates:
+                          p = PurePosixPath(item)
+                          assert not p.is_absolute() and ".." not in p.parts and chr(92) not in item
+                          if from_metadata:
+                              formatted = [root + "licenses/" + item, root + item, item]
+                              selected = next((path for path in formatted if path in z.namelist()), None)
+                              assert selected is not None, "declared license missing"
+                          else:
+                              selected = item
+                          assert 0 < z.getinfo(selected).file_size <= 2_000_000, "unexpected notice size"
+                          notice = " ".join(z.read(selected).decode("utf-8", "replace").lower().split())
+                          signatures = {
+                              "MIT": ("permission is hereby granted, free of charge", "the software is provided", "without warranty"),
+                              "Apache-2.0": ("apache license", "version 2.0", "terms and conditions for use, reproduction, and distribution"),
+                              "BSD-3-Clause": ("redistribution and use in source and binary forms", "may be used to endorse or promote products", "this software is provided"),
+                          }
+                          notice_matched |= all(term in notice for term in signatures[row["ex"]])
+                      assert notice_matched, "whole-wheel notice did not match the declared license"
+                  Path("stage",name).write_bytes(body)
+                  return row, None
+              except Exception as e:
+                  return row, f"{type(e).__name__}: {e}"
+          
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              results = list(pool.map(verify, entries))
+          accepted = [row for row, error in results if error is None]
+          for row, error in results:
+              print(("HOLD " if error else "PASS ") + row["n"] + (": " + error if error else " · " + row["ex"]))
+          print(f"VERIFIED_WHEELS={len(accepted)}")
+          assert accepted, "No whole wheels passed, nothing to publish"
+          Path("stage/SHA256SUMS").write_text("".join(x["sha"] + "  " + x["n"] + "\n" for x in accepted), encoding="ascii")
+          public = [{"filename":x["n"],"bytes":x["b"],"sha256":x["sha"],"upstream":x["s"],"license":x["ex"]} for x in accepted]
+          Path("stage/manifest.json").write_text(json.dumps(public, indent=2) + "\n", encoding="utf-8")
+          PY
+          cat > notes.md <<'EOF'
+          Verified, unmodified Python wheel files used by the Studio installer. Each wheel retains its declared license notices.
+          
+          The attached manifest records exact filenames, publisher sources, hashes, and whole-wheel license expressions. This is a partial runtime release, not the installer or the full mirror.
+          EOF
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; inspect rather than replace it.'
+            exit 1
+          fi
+          gh release create "$TAG" stage/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title 'Verified Python wheels · batch 3' --notes-file notes.md
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets > draft.json
+          python - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          assets = {x["name"]:x for x in json.loads(Path("draft.json").read_text())["assets"]}
+          local = {x.name:x for x in Path("stage").iterdir()}
+          assert assets.keys() == local.keys(), "Wrong release asset list"
+          for name, p in local.items():
+              data = p.read_bytes()
+              assert assets[name]["size"] == len(data) and assets[name]["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+          PY
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest=false
+          mkdir anonymous
+          while read -r digest filename; do
+            curl -fsSL --retry 2 --retry-all-errors --proto '=https' --max-redirs 4 --max-time 35 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$filename" -o "anonymous/$filename"
+          done < stage/SHA256SUMS
+          (cd anonymous && sha256sum --check ../stage/SHA256SUMS)
+          echo 'Verified public wheel downloads'
