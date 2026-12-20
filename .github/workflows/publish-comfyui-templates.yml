@@ -1,0 +1,100 @@
+name: Publish verified ComfyUI template wheels
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-comfyui-templates
+  cancel-in-progress: false
+jobs:
+  mirror:
+    if: github.repository == 'faresmohamed260/fibo-studio-runtime-mirror' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify whole-wheel terms, publish, and test public downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: comfyui-templates-1
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          mkdir stage
+          curl -fsSL --proto '=https' --max-redirs 2 --max-time 30 --max-filesize 1074 https://raw.githubusercontent.com/Comfy-Org/workflow_templates/0805a5fd8701985515e2893b040d670e897ebdcd/LICENSE -o stage/COMFYUI-TEMPLATES-LICENSE.txt
+          echo '5dccd61c80c847cd6b22fa98124010163ab8646e573557a16a5cae31122f2056  stage/COMFYUI-TEMPLATES-LICENSE.txt' | sha256sum --check
+          python - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from email.parser import BytesParser
+          from pathlib import Path, PurePosixPath
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+          from zipfile import ZipFile
+          import hashlib, io, json, re
+          
+          entries = json.loads(r'''[{"n":"comfyui_workflow_templates_core-0.3.387-py3-none-any.whl","b":85238,"sha":"fcc20d3311e12c7311e59c741e4ef484b8ebd5135f84c781248fd4bf4bd38e64","s":"https://files.pythonhosted.org/packages/87/f2/dc00174cea2ae6cf36238dbb9cdb7e7958d864970fb7a8e86726b562fcc8/comfyui_workflow_templates_core-0.3.387-py3-none-any.whl","ex":"MIT"},{"n":"comfyui_workflow_templates_json-0.1.122-py3-none-any.whl","b":4120033,"sha":"1b84cc7bbf73340a2af3215324c7322465f8ee240a6173e65b8fbb0e5cb1b805","s":"https://files.pythonhosted.org/packages/4a/e5/3590585ce97fef87c02bd759efb932fc40ba32a00e722b1782643e49e171/comfyui_workflow_templates_json-0.1.122-py3-none-any.whl","ex":"MIT"},{"n":"comfyui_workflow_templates_media_api-0.3.84-py3-none-any.whl","b":100148800,"sha":"c2d6a5999ac39e4f37f47ae231c92557defe5addb2cc6ab5c11410b4d5a2910a","s":"https://files.pythonhosted.org/packages/35/47/e4c723615b396f75893049af38a4b53bcb0e8944418819bb0e0d72f342e8/comfyui_workflow_templates_media_api-0.3.84-py3-none-any.whl","ex":"MIT"},{"n":"comfyui_workflow_templates_media_assets_01-0.1.48-py3-none-any.whl","b":94172110,"sha":"7733ed12867e95e6b8b39be20bcc73579c28e97e5a44086ffb977cc2c1c78c43","s":"https://files.pythonhosted.org/packages/7c/4c/39858b7dd6036fae44e15baf6eb5e55671291d25b9e0931bc0956ce12055/comfyui_workflow_templates_media_assets_01-0.1.48-py3-none-any.whl","ex":"MIT"},{"n":"comfyui_workflow_templates_media_assets_02-0.1.23-py3-none-any.whl","b":42307268,"sha":"c74780997b22550457ec25f6f36bf7007a6ca88be346a53276f1171f4304e7b5","s":"https://files.pythonhosted.org/packages/ca/7a/217dda5250edc087b5d02f21e6c0999e09e8b89e68f341318890fe17671b/comfyui_workflow_templates_media_assets_02-0.1.23-py3-none-any.whl","ex":"MIT"},{"n":"comfyui_workflow_templates_media_image-0.3.160-py3-none-any.whl","b":89401690,"sha":"d4a5c5541c7088f6adb1c7da41f5d7c1c14a037eda6a61cd8b4b76c251faaa93","s":"https://files.pythonhosted.org/packages/bd/2e/aa57dc75cc2a73921d8472a398678e1ac40c011756ad0ab2dfe41eb0ba15/comfyui_workflow_templates_media_image-0.3.160-py3-none-any.whl","ex":"MIT"},{"n":"comfyui_workflow_templates_media_other-0.3.229-py3-none-any.whl","b":89097925,"sha":"ce3d98fa9d84b914c335fe5c9bc903cfefbe1932b1bc3cb6baef7f371b4bd435","s":"https://files.pythonhosted.org/packages/a7/46/feed5492a2def46fee71a52fcbb3b7443a048e402c40bedfaaebcc6fa234/comfyui_workflow_templates_media_other-0.3.229-py3-none-any.whl","ex":"MIT"},{"n":"comfyui_workflow_templates_media_video-0.3.101-py3-none-any.whl","b":104342671,"sha":"6270fd61c8c3931b6f0031abac7d4c90ced624de6c7918bff85b89e6c3d7493c","s":"https://files.pythonhosted.org/packages/e5/9e/49e1fbe9f05df7e4410a8d485af2a2d6fe80b247d44b3bfa7166c54012ef/comfyui_workflow_templates_media_video-0.3.101-py3-none-any.whl","ex":"MIT"}]''')
+          allowed = {"MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0",
+                     "Apache-2.0 AND MIT", "Apache-2.0 OR BSD-2-Clause"}
+          
+          def verify(row):
+              name = row["n"]
+              try:
+                  assert re.fullmatch(r"[A-Za-z0-9_.+-]+-none-any\.whl", name)
+                  assert row["ex"] in allowed and row["b"] < 110_000_000
+                  assert urlsplit(row["s"]).netloc == "files.pythonhosted.org"
+                  with urlopen(row["s"], timeout=20) as r:
+                      assert urlsplit(r.geturl()).netloc == "files.pythonhosted.org"
+                      body = r.read(row["b"] + 1)
+                  assert len(body) == row["b"] and hashlib.sha256(body).hexdigest() == row["sha"], "file identity mismatch"
+                  with ZipFile(io.BytesIO(body)) as z:
+                      locations = [x for x in z.infolist() if x.filename.endswith(".dist-info/METADATA")]
+                      assert len(locations) == 1 and locations[0].file_size <= 500_000, "unexpected METADATA"
+                      loc = locations[0]
+                      m = BytesParser().parsebytes(z.read(loc))
+                      assert m.get_all("License-Expression") == [row["ex"]], "whole-wheel license missing or different"
+                  Path("stage",name).write_bytes(body)
+                  return row, None
+              except Exception as e:
+                  return row, f"{type(e).__name__}: {e}"
+          
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              results = list(pool.map(verify, entries))
+          accepted = [row for row, error in results if error is None]
+          for row, error in results:
+              print(("HOLD " if error else "PASS ") + row["n"] + (": " + error if error else " · " + row["ex"]))
+          print(f"VERIFIED_WHEELS={len(accepted)}")
+          assert len(accepted) == len(entries), "A template did not validate; do not publish this group"
+          Path("stage/SHA256SUMS").write_text("".join(x["sha"] + "  " + x["n"] + "\n" for x in accepted) + "5dccd61c80c847cd6b22fa98124010163ab8646e573557a16a5cae31122f2056  COMFYUI-TEMPLATES-LICENSE.txt\n", encoding="ascii")
+          public = [{"filename":x["n"],"bytes":x["b"],"sha256":x["sha"],"upstream":x["s"],"license":x["ex"],"license_notice":"COMFYUI-TEMPLATES-LICENSE.txt"} for x in accepted]
+          Path("stage/manifest.json").write_text(json.dumps(public, indent=2) + "\n", encoding="utf-8")
+          PY
+          cat > notes.md <<'EOF'
+          Unmodified workflow template wheels published by Comfy-Org, each declaring MIT as its whole-wheel license. Keep the attached COMFYUI-TEMPLATES-LICENSE.txt with copies of these wheels. The Studio installer must include that notice when it uses these assets.
+          
+          The attached manifest links each file to its original publisher and accompanying notice. This is a partial runtime release, not the installer or the full mirror.
+          EOF
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; inspect rather than replace it.'
+            exit 1
+          fi
+          gh release create "$TAG" stage/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title 'Verified ComfyUI workflow template wheels' --notes-file notes.md
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets > draft.json
+          python - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          assets = {x["name"]:x for x in json.loads(Path("draft.json").read_text())["assets"]}
+          local = {x.name:x for x in Path("stage").iterdir()}
+          assert assets.keys() == local.keys(), "Wrong release asset list"
+          for name, p in local.items():
+              data = p.read_bytes()
+              assert assets[name]["size"] == len(data) and assets[name]["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+          PY
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest=false
+          mkdir anonymous
+          while read -r digest filename; do
+            curl -fsSL --retry 2 --retry-all-errors --proto '=https' --max-redirs 4 --max-time 35 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$filename" -o "anonymous/$filename"
+          done < stage/SHA256SUMS
+          (cd anonymous && sha256sum --check ../stage/SHA256SUMS)
+          echo 'Verified public wheel downloads'
