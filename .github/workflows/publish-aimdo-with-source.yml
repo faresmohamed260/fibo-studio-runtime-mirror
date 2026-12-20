@@ -1,0 +1,118 @@
+name: Publish verified Python wheel batch
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-wheel-with-notices
+  cancel-in-progress: false
+jobs:
+  mirror:
+    if: github.repository == 'faresmohamed260/fibo-studio-runtime-mirror' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify whole-wheel terms, publish, and test public downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: comfy-aimdo-with-source-1
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          mkdir stage
+          python - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from email.parser import BytesParser
+          from pathlib import Path, PurePosixPath
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+          from zipfile import ZipFile
+          import hashlib, io, json, re, tarfile
+          
+          entries = json.loads(r'''[{"n":"comfy_aimdo-0.6.0-cp39-abi3-win_amd64.whl","b":284475,"sha":"45f821b5828c4b38bcac6553f2250b56e6db87bd65334ed37eb938985d809a3c","s":"https://files.pythonhosted.org/packages/9f/97/e97d1895618957c7fe684790cd3eaa4b9e74c8cc2237feea3b50eed1edce/comfy_aimdo-0.6.0-cp39-abi3-win_amd64.whl","m":"publisher-metadata-match-not-redistribution-clearance","ex":"GPL-3.0-only","ll":"","class":"","blob":"dca4242e798b66cd8653f1680a06eb9dbe260f36","source":"https://codeload.github.com/Comfy-Org/comfy-aimdo/tar.gz/68088de9dce9f5e32231fccf230938769c5562da","sourceBytes":81876,"sourceSha":"b2219edf64a5cc4efbfa4f827dcaa8fad20d558aa40f52d368a9a6f3119e4bf3","sourceAsset":"comfy-aimdo-0.6.0-corresponding-source.tar.gz"}]''')
+          allowed = {"GPL-3.0-only", "MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0",
+                     "Apache-2.0 AND MIT", "Apache-2.0 OR BSD-2-Clause"}
+          
+          def verify(row):
+              name = row["n"]
+              try:
+                  assert re.fullmatch(r"[A-Za-z0-9_.+-]+\.whl", name)
+                  assert row["ex"] in allowed and row["b"] < 9_000_000
+                  assert urlsplit(row["s"]).netloc == "files.pythonhosted.org"
+                  with urlopen(row["s"], timeout=20) as r:
+                      assert urlsplit(r.geturl()).netloc == "files.pythonhosted.org"
+                      body = r.read(row["b"] + 1)
+                  assert len(body) == row["b"] and hashlib.sha256(body).hexdigest() == row["sha"], "file identity mismatch"
+                  with ZipFile(io.BytesIO(body)) as z:
+                      locations = [x for x in z.infolist() if x.filename.endswith(".dist-info/METADATA")]
+                      assert len(locations) == 1 and locations[0].file_size <= 500_000, "unexpected METADATA"
+                      loc = locations[0]
+                      m = BytesParser().parsebytes(z.read(loc))
+                      assert str(m.get("Name")).lower().replace("_","-") == "comfy-aimdo" and str(m.get("Version")) == "0.6.0"
+                      notices = [i for i in z.infolist() if i.filename.endswith(".dist-info/licenses/LICENSE")]
+                      assert len(notices) == 1 and 0 < notices[0].file_size < 64000
+                      notice = z.read(notices[0])
+                      assert "GNU General Public License v3.0" in notice.decode()
+                      assert hashlib.sha1(f"blob {len(notice)}".encode() + bytes([0]) + notice).hexdigest() == row["blob"], "whole-wheel publisher license differs"
+                      native = {i.filename for i in z.infolist() if i.filename.lower().endswith((".pyd",".dll",".exe",".so",".lib"))}
+                      assert native == {"comfy_aimdo/aimdo.dll", "comfy_aimdo/aimdo_rocm.dll"}, "Unexpected bundled binaries"
+                  with urlopen(row["source"], timeout=30) as response:
+                      assert response.geturl() == row["source"] and urlsplit(response.geturl()).netloc == "codeload.github.com"
+                      source = response.read(row["sourceBytes"] + 1)
+                  assert len(source) == row["sourceBytes"] and hashlib.sha256(source).hexdigest() == row["sourceSha"], "source identity mismatch"
+                  with tarfile.open(fileobj=io.BytesIO(source), mode="r:gz") as tf:
+                      root = "comfy-aimdo-68088de9dce9f5e32231fccf230938769c5562da/"
+                      assert tf.extractfile(root + "LICENSE").read() == notice
+                      assert tf.getmember(root + "pyproject.toml").isreg()
+                      assert tf.getmember(root + ".github/workflows/build-wheels.yml").isreg()
+                      for folder in ("src/", "src-cuda/", "src-hip/", "src-win/"):
+                          assert any(n.startswith(root + folder) for n in tf.getnames())
+                  Path("stage",row["sourceAsset"]).write_bytes(source)
+                  Path("stage",name).write_bytes(body)
+                  return row, None
+              except Exception as e:
+                  return row, f"{type(e).__name__}: {e}"
+          
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              results = list(pool.map(verify, entries))
+          accepted = [row for row, error in results if error is None]
+          for row, error in results:
+              print(("HOLD " if error else "PASS ") + row["n"] + (": " + error if error else " · " + row["ex"]))
+          print(f"VERIFIED_WHEELS={len(accepted)}")
+          assert accepted, "No whole wheels passed, nothing to publish"
+          files = sorted(Path("stage").iterdir())
+          Path("stage/SHA256SUMS").write_text("".join(hashlib.sha256(x.read_bytes()).hexdigest() + "  " + x.name + "\n" for x in files), encoding="ascii")
+          public = [{"filename":x["n"],"bytes":x["b"],"sha256":x["sha"],"upstream":x["s"],"license":x["ex"],"corresponding_source_asset":x["sourceAsset"],"source_sha256":x["sourceSha"],"source_commit_archive":x["source"],"publisher_provenance":"https://pypi.org/project/comfy-aimdo/0.6.0/"} for x in accepted]
+          Path("stage/manifest.json").write_text(json.dumps(public, indent=2) + "\n", encoding="utf-8")
+          PY
+          cat > notes.md <<'EOF'
+          Verified, unmodified Python wheel files used by the Studio installer. The wheel contains the publisher GPL notice. The exact corresponding publisher source archive, with build scripts, is available alongside the wheel at no charge. Keep the corresponding-source information when redistributing.
+          
+          The attached manifest records exact filenames, publisher sources, hashes, and whole-wheel license expressions. This is a partial runtime release, not the installer or the full mirror.
+          EOF
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; inspect rather than replace it.'
+            exit 1
+          fi
+          gh release create "$TAG" stage/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title 'Verified Python wheels · batch 4' --notes-file notes.md
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets > draft.json
+          python - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          assets = {x["name"]:x for x in json.loads(Path("draft.json").read_text())["assets"]}
+          local = {x.name:x for x in Path("stage").iterdir()}
+          assert assets.keys() == local.keys(), "Wrong release asset list"
+          for name, p in local.items():
+              data = p.read_bytes()
+              assert assets[name]["size"] == len(data) and assets[name]["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+          PY
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest=false
+          mkdir anonymous
+          while read -r digest filename; do
+            curl -fsSL --retry 2 --retry-all-errors --proto '=https' --max-redirs 4 --max-time 35 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$filename" -o "anonymous/$filename"
+          done < stage/SHA256SUMS
+          (cd anonymous && sha256sum --check ../stage/SHA256SUMS)
+          echo 'Verified public wheel downloads'
