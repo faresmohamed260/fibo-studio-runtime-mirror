@@ -56,7 +56,8 @@ jobs:
                       assert len(notices) == 1 and 0 < notices[0].file_size < 64000
                       notice = z.read(notices[0])
                       assert "GNU General Public License v3.0" in notice.decode()
-                      assert hashlib.sha1(f"blob {len(notice)}".encode() + bytes([0]) + notice).hexdigest() == row["blob"], "whole-wheel publisher license differs"
+                      normalized_notice = notice.replace(bytes([13,10]), bytes([10]))
+                      assert hashlib.sha1(f"blob {len(normalized_notice)}".encode() + bytes([0]) + normalized_notice).hexdigest() == row["blob"], "whole-wheel publisher license differs"
                       native = {i.filename for i in z.infolist() if i.filename.lower().endswith((".pyd",".dll",".exe",".so",".lib"))}
                       assert native == {"comfy_aimdo/aimdo.dll", "comfy_aimdo/aimdo_rocm.dll"}, "Unexpected bundled binaries"
                   with urlopen(row["source"], timeout=30) as response:
@@ -65,7 +66,7 @@ jobs:
                   assert len(source) == row["sourceBytes"] and hashlib.sha256(source).hexdigest() == row["sourceSha"], "source identity mismatch"
                   with tarfile.open(fileobj=io.BytesIO(source), mode="r:gz") as tf:
                       root = "comfy-aimdo-68088de9dce9f5e32231fccf230938769c5562da/"
-                      assert tf.extractfile(root + "LICENSE").read() == notice
+                      assert tf.extractfile(root + "LICENSE").read() == normalized_notice
                       assert tf.getmember(root + "pyproject.toml").isreg()
                       assert tf.getmember(root + ".github/workflows/build-wheels.yml").isreg()
                       for folder in ("src/", "src-cuda/", "src-hip/", "src-win/"):
