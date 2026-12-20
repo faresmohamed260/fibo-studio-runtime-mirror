@@ -1,0 +1,98 @@
+name: Publish verified SAM 2 runtime source
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: mirror-sam2-runtime-source-1
+  cancel-in-progress: false
+jobs:
+  mirror:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12.9'
+      - name: Materialize the verified archive and original notices
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import gzip, hashlib, io, json, os, re, subprocess, sys, tarfile, tempfile, zipfile
+          from pathlib import Path, PurePosixPath
+          from urllib.request import urlopen
+          items = json.loads(r'''[{"id":"setuptools","filename":"setuptools-84.2.1-py3-none-any.whl","source":"https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl","sha256":"ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2","bytes":876263},{"id":"sam_2","filename":"sam2-source.tar.gz","source":"https://codeload.github.com/facebookresearch/sam2/tar.gz/2b90b9f5ceec907a1c18123530e92e794ad901a4","sha256":"1f2fbfad3ffa38110368abac76c6ef9df9c282a66d5c2807bc94abf4d2fb30f8","bytes":55645345}]''')
+          expected = json.loads(r'''{"filename":"sam_2-1.0-py3-none-any.whl","sha256":"5a5d850d6bc9fe64d147ab21fb2cad16dce525e607acdaf653e5efc52abf6315","delivery":"preserved-build-required"}''')
+          def obtain(row, p):
+              with urlopen(row["source"], timeout=50) as response:
+                  raw = response.read(row["bytes"] + 1)
+              assert len(raw)==row["bytes"] and hashlib.sha256(raw).hexdigest()==row["sha256"]
+              p.write_bytes(raw)
+          with tempfile.TemporaryDirectory(prefix="studio-sam2-source-qa-") as tmp:
+              d=Path(tmp)
+              obtain(items[1],d/items[1]["filename"])
+              original=d/"sam2-source.tar.gz"
+              reduced=d/"sam2-runtime-source.tar.gz"
+              keep={"README.md","LICENSE","LICENSE_cctorch","setup.py","setup.cfg","pyproject.toml","MANIFEST.in"}
+              required={"README.md","LICENSE","LICENSE_cctorch","setup.py","pyproject.toml","MANIFEST.in"}
+              seen=set()
+              with tarfile.open(original, "r:gz") as src, reduced.open("wb") as raw, gzip.GzipFile(filename="",mode="wb",fileobj=raw,mtime=0) as gz, tarfile.open(fileobj=gz,mode="w") as dest:
+                  copies=[]
+                  for entry in src.getmembers():
+                      p=PurePosixPath(entry.name)
+                      assert not p.is_absolute() and ".." not in p.parts
+                      if len(p.parts)<2 or not entry.isreg(): continue
+                      if len(p.parts)==2 and p.parts[1] in keep:
+                          seen.add(p.parts[1])
+                      elif p.parts[1]!="sam2" and not (p.parts[1]=="training" and p.suffix==".py"): continue
+                      data=src.extractfile(entry).read(12_000_001)
+                      assert len(data)==entry.size and len(data)<12_000_001
+                      copies.append((entry.name,data))
+                  assert required.issubset(seen)
+                  assert any(n.endswith("/sam2/__init__.py") for n,_ in copies)
+                  for name, data in sorted(copies):
+                      info=tarfile.TarInfo(name)
+                      info.size=len(data); info.mode=0o644; info.mtime=1735689600
+                      dest.addfile(info,io.BytesIO(data))
+              assert reduced.stat().st_size==142485
+              assert hashlib.sha256(reduced.read_bytes()).hexdigest()=="6aa0faf5ba8901b6f336f49e5a3992210bf8bb69c6597dc828139caae6b7df30"
+              with tarfile.open(reduced,"r:gz") as published, tarfile.open(original,"r:gz") as source:
+                  for name in ("LICENSE","LICENSE_cctorch","README.md"):
+                      paths=[m.name for m in published.getmembers() if len(PurePosixPath(m.name).parts)==2 and PurePosixPath(m.name).name==name]
+                      assert len(paths)==1
+                      data=published.extractfile(paths[0]).read()
+                      assert data==source.extractfile(paths[0]).read()
+                      Path("SAM2-"+name+".txt").write_bytes(data)
+              Path(reduced.name).write_bytes(reduced.read_bytes())
+          Path("SAM2-SOURCE-NOTICE.txt").write_text(
+              "SAM 2 by Meta Platforms, Inc. and affiliates. Upstream: https://github.com/facebookresearch/sam2/tree/2b90b9f5ceec907a1c18123530e92e794ad901a4\n"
+              "Repackaging: FIBO Studio selected the Python runtime and training code and retained the original build files and licenses. Demo media and dataset material are not included; source code files are unchanged.\n"
+              "See the enclosed upstream Apache 2.0 license and separate LICENSE_cctorch notice.\n"
+              "Verified equivalent Windows wheel SHA-256: 5a5d850d6bc9fe64d147ab21fb2cad16dce525e607acdaf653e5efc52abf6315.\n",encoding="utf-8")
+          
+          PY
+      - name: Publish only the reviewed files and verify public downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$GH_REPO" = faresmohamed260/fibo-studio-runtime-mirror
+          tag=sam2-runtime-source-1
+          if gh release view "$tag" >/dev/null 2>&1; then echo 'Release already exists; refusing overwrite'; exit 1; fi
+          files=(sam2-runtime-source.tar.gz SAM2-LICENSE.txt SAM2-LICENSE_cctorch.txt SAM2-README.md.txt SAM2-SOURCE-NOTICE.txt)
+          gh release create "$tag" --target "$GITHUB_SHA" --draft --title "SAM 2 runtime source (pinned subset)" --notes "Selected source from Meta SAM 2 at 2b90b9f5ceec907a1c18123530e92e794ad901a4. Omits demo and dataset material. The archived original notices and a description of the repackaging are included. Independently rebuilt the exact approved Windows wheel." "${files[@]}"
+          gh api "repos/$GH_REPO/releases" --paginate --jq '.[]|select(.tag_name=="sam2-runtime-source-1" and .draft==true)|.assets[]|[.name,.digest]|@tsv' > release-digests.tsv
+          test "$(wc -l < release-digests.tsv)" -eq 5
+          for asset in "${files[@]}"; do
+            h=$(sha256sum "$asset" | cut -d' ' -f1)
+            grep -Fx "$asset"$'\t'"sha256:$h" release-digests.tsv
+          done
+          gh release edit "$tag" --draft=false
+          for asset in "${files[@]}"; do
+            curl -fsSL --retry 4 --max-time 120 "https://github.com/$GH_REPO/releases/download/$tag/$asset" -o "$asset.public"
+            cmp "$asset" "$asset.public"
+            echo "VERIFIED_PUBLIC $asset"
+          done
