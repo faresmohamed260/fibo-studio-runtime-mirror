@@ -1,0 +1,111 @@
+name: Publish verified Python wheel batch
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-wheel-with-notices
+  cancel-in-progress: false
+jobs:
+  mirror:
+    if: github.repository == 'faresmohamed260/fibo-studio-runtime-mirror' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify whole-wheel terms, publish, and test public downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: python-wheels-batch-4
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          mkdir stage
+          python - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from email.parser import BytesParser
+          from pathlib import Path, PurePosixPath
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+          from zipfile import ZipFile
+          import hashlib, io, json, re
+          
+          entries = json.loads(r'''[{"n":"accelerate-1.12.0-py3-none-any.whl","sha":"3e2091cd341423207e2f084a6654b1efcd250dc326f2a37d6dde446e07cabb11","b":380935,"s":"https://files.pythonhosted.org/packages/9f/d2/c581486aa6c4fbd7394c23c47b83fa1a919d34194e16944241daf9e762dd/accelerate-1.12.0-py3-none-any.whl","ex":"Apache-2.0","legacy":"Apache","cls":"License :: OSI Approved :: Apache Software License","blob":"261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64","notice":"accelerate.LICENSE.txt","source":"https://raw.githubusercontent.com/huggingface/accelerate/v1.12.0/LICENSE"},{"n":"loguru-0.7.3-py3-none-any.whl","sha":"31a33c10c8e1e10422bfd431aeb5d351c7cf7fa671e3c4df004162264b28220c","b":61595,"s":"https://files.pythonhosted.org/packages/0c/29/0348de65b8cc732daa3e33e67806420b2ae89bdce2b04af740289c5c6c8c/loguru-0.7.3-py3-none-any.whl","ex":"MIT","legacy":"","cls":"License :: OSI Approved :: MIT License","blob":"5285f420ff222526f9afa7acf507362367132f9c","notice":"loguru.LICENSE.txt","source":"https://raw.githubusercontent.com/Delgan/loguru/0.7.3/LICENSE"},{"n":"sentencepiece-0.2.3-cp312-cp312-win_amd64.whl","sha":"972af959c63cde446210a8935524806820c253afa4b0a97d83c206b857085f44","b":1655435,"s":"https://files.pythonhosted.org/packages/b5/78/47be22c27976afed9f88cb9bcdb225abb37991c1ff442a9234e64e7a3d23/sentencepiece-0.2.3-cp312-cp312-win_amd64.whl","ex":"Apache-2.0","legacy":null,"cls":"","blob":"d645695673349e3947e8e5ae42332d0ac3164cd7","notice":"sentencepiece.LICENSE.txt","source":"https://raw.githubusercontent.com/google/sentencepiece/v0.2.3/LICENSE"},{"n":"spandrel-0.4.2-py3-none-any.whl","sha":"6c93e3ecbeb0e548fd2df45a605472b34c1614287c56b51bb33cdef7ae5235b5","b":320811,"s":"https://files.pythonhosted.org/packages/74/31/411ea965835534c43d4b98d451968354876e0e867ea1fd42669e4cca0732/spandrel-0.4.2-py3-none-any.whl","ex":"MIT","legacy":"MIT","cls":"License :: OSI Approved :: MIT License","blob":"7132edb053f5bd1acd50584489d389e8c74aff2c","notice":"spandrel.LICENSE.txt","source":"https://raw.githubusercontent.com/chaiNNer-org/spandrel/v0.4.2/LICENSE"}]''')
+          allowed = {"MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0",
+                     "Apache-2.0 AND MIT", "Apache-2.0 OR BSD-2-Clause"}
+          
+          def verify(row):
+              name = row["n"]
+              try:
+                  assert re.fullmatch(r"[A-Za-z0-9_.+-]+\.whl", name)
+                  assert row["ex"] in allowed and row["b"] < 9_000_000
+                  assert urlsplit(row["s"]).netloc == "files.pythonhosted.org"
+                  with urlopen(row["s"], timeout=20) as r:
+                      assert urlsplit(r.geturl()).netloc == "files.pythonhosted.org"
+                      body = r.read(row["b"] + 1)
+                  assert len(body) == row["b"] and hashlib.sha256(body).hexdigest() == row["sha"], "file identity mismatch"
+                  with ZipFile(io.BytesIO(body)) as z:
+                      locations = [x for x in z.infolist() if x.filename.endswith(".dist-info/METADATA")]
+                      assert len(locations) == 1 and locations[0].file_size <= 500_000, "unexpected METADATA"
+                      loc = locations[0]
+                      m = BytesParser().parsebytes(z.read(loc))
+                      modern = m.get_all("License-Expression", [])
+                      if modern or row["legacy"] is None:
+                          assert modern == [row["ex"]], "whole-wheel license does not match"
+                      elif row["legacy"]:
+                          assert str(m.get("License", "")).strip().lower() == row["legacy"].lower()
+                      else:
+                          assert row["cls"] in m.get_all("Classifier", []), "publisher license mismatch"
+                  with urlopen(row["source"], timeout=20) as response:
+                      assert urlsplit(response.geturl()).netloc == "raw.githubusercontent.com"
+                      notice = response.read(64_001)
+                  assert 0 < len(notice) <= 64_000
+                  assert hashlib.sha1(f"blob {len(notice)}".encode() + bytes([0]) + notice).hexdigest() == row["blob"], "publisher notice changed"
+                  Path("stage",row["notice"]).write_bytes(notice)
+                  Path("stage",name).write_bytes(body)
+                  return row, None
+              except Exception as e:
+                  return row, f"{type(e).__name__}: {e}"
+          
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              results = list(pool.map(verify, entries))
+          accepted = [row for row, error in results if error is None]
+          for row, error in results:
+              print(("HOLD " if error else "PASS ") + row["n"] + (": " + error if error else " · " + row["ex"]))
+          print(f"VERIFIED_WHEELS={len(accepted)}")
+          assert accepted, "No whole wheels passed, nothing to publish"
+          files = sorted(Path("stage").iterdir())
+          Path("stage/SHA256SUMS").write_text("".join(hashlib.sha256(x.read_bytes()).hexdigest() + "  " + x.name + "\n" for x in files), encoding="ascii")
+          public = [{"filename":x["n"],"bytes":x["b"],"sha256":x["sha"],"upstream":x["s"],"license":x["ex"],"license_notice":x["notice"],"license_notice_source":x["source"]} for x in accepted]
+          Path("stage/manifest.json").write_text(json.dumps(public, indent=2) + "\n", encoding="utf-8")
+          PY
+          cat > notes.md <<'EOF'
+          Verified, unmodified Python wheel files used by the Studio installer. Keep the attached publisher license notice with the corresponding wheel, as listed in the manifest. The installer must carry those notices when it uses these assets.
+          
+          The attached manifest records exact filenames, publisher sources, hashes, and whole-wheel license expressions. This is a partial runtime release, not the installer or the full mirror.
+          EOF
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; inspect rather than replace it.'
+            exit 1
+          fi
+          gh release create "$TAG" stage/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title 'Verified Python wheels · batch 4' --notes-file notes.md
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets > draft.json
+          python - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          assets = {x["name"]:x for x in json.loads(Path("draft.json").read_text())["assets"]}
+          local = {x.name:x for x in Path("stage").iterdir()}
+          assert assets.keys() == local.keys(), "Wrong release asset list"
+          for name, p in local.items():
+              data = p.read_bytes()
+              assert assets[name]["size"] == len(data) and assets[name]["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+          PY
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest=false
+          mkdir anonymous
+          while read -r digest filename; do
+            curl -fsSL --retry 2 --retry-all-errors --proto '=https' --max-redirs 4 --max-time 35 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$filename" -o "anonymous/$filename"
+          done < stage/SHA256SUMS
+          (cd anonymous && sha256sum --check ../stage/SHA256SUMS)
+          echo 'Verified public wheel downloads'
