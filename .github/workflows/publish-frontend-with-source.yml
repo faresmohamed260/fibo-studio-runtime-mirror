@@ -1,0 +1,133 @@
+name: Publish verified Python wheel batch
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-wheel-with-notices
+  cancel-in-progress: false
+jobs:
+  mirror:
+    if: github.repository == 'faresmohamed260/fibo-studio-runtime-mirror' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Verify whole-wheel terms, publish, and test public downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: comfyui-frontend-with-source-1
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          mkdir stage
+          python - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from email.parser import BytesParser
+          from pathlib import Path, PurePosixPath
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+          from zipfile import ZipFile
+          import hashlib, io, json, re, tarfile
+          
+          entries = json.loads(r'''[{"n":"comfyui_frontend_package-1.57.1-py3-none-any.whl","b":24182073,"sha":"8d22adc6eef0ee15fd2c77616ab9973c4a85da30b5757c5a17f9f7e03cb54abc","s":"https://files.pythonhosted.org/packages/46/01/4887fbe2f041b3ae46fd5eb5dd8681471f2f76a6f302bce8049e37c06a1b/comfyui_frontend_package-1.57.1-py3-none-any.whl","m":"publisher-metadata-match-not-redistribution-clearance","ex":"GPL-3.0-only","ll":"","class":"","blob":"f288702d2fa16d3cdf0035b15a9fcbc552cd88e7","source":"https://codeload.github.com/Comfy-Org/ComfyUI_frontend/tar.gz/c875ee420aa027a359b2953361eb3b356b7bef00","sourceBytes":87173694,"sourceSha":"a4b5154a60b5b404bded0fd8647c29c4c0738d18999020a1a01571169e88269a","sourceAsset":"comfyui-frontend-1.57.1-corresponding-source.tar.gz","dist":"https://github.com/Comfy-Org/ComfyUI_frontend/releases/download/v1.57.1/dist.zip","distSha":"022dc4b8c049c34652f10691b89482034684eb786ec0330d9fa43cdefc0b26bc"}]''')
+          allowed = {"GPL-3.0-only", "MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0",
+                     "Apache-2.0 AND MIT", "Apache-2.0 OR BSD-2-Clause"}
+          
+          def verify(row):
+              name = row["n"]
+              try:
+                  assert re.fullmatch(r"[A-Za-z0-9_.+-]+\.whl", name)
+                  assert row["ex"] in allowed and row["b"] < 30_000_000
+                  assert urlsplit(row["s"]).netloc == "files.pythonhosted.org"
+                  with urlopen(row["s"], timeout=20) as r:
+                      assert urlsplit(r.geturl()).netloc == "files.pythonhosted.org"
+                      body = r.read(row["b"] + 1)
+                  assert len(body) == row["b"] and hashlib.sha256(body).hexdigest() == row["sha"], "file identity mismatch"
+                  with ZipFile(io.BytesIO(body)) as z:
+                      locations = [x for x in z.infolist() if x.filename.endswith(".dist-info/METADATA")]
+                      assert len(locations) == 1 and locations[0].file_size <= 500_000, "unexpected METADATA"
+                      loc = locations[0]
+                      m = BytesParser().parsebytes(z.read(loc))
+                      assert str(m.get("Name")).lower().replace("_","-") == "comfyui-frontend-package" and str(m.get("Version")) == "1.57.1"
+                      prefix = "comfyui_frontend_package/static/"
+                      assert json.loads(z.read(prefix + "build-manifest.json")) == {"commit":"c875ee420aa027a359b2953361eb3b356b7bef00", "distribution":"localhost"}
+                      with urlopen(row["dist"], timeout=30) as response:
+                          assert urlsplit(response.geturl()).netloc in {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
+                          dist = response.read(60_000_001)
+                      assert len(dist) < 60_000_001 and hashlib.sha256(dist).hexdigest() == row["distSha"], "publisher release artifact mismatch"
+                      with ZipFile(io.BytesIO(dist)) as pub:
+                          files = {p.filename for p in pub.infolist() if not p.is_dir()}
+                          assert files == {p.filename.removeprefix(prefix) for p in z.infolist() if not p.is_dir() and p.filename.startswith(prefix)}
+                          maps = 0
+                          for n in sorted(files):
+                              wheel_bytes, pub_bytes = z.read(prefix + n), pub.read(n)
+                              if wheel_bytes == pub_bytes:
+                                  continue
+                              assert n.endswith(".js.map"), "executable or asset differs: " + n
+                              wheel_map, pub_map = json.loads(wheel_bytes), json.loads(pub_bytes)
+                              wa, pa = wheel_map.pop("sources"), pub_map.pop("sources")
+                              assert wheel_map == pub_map and len(wa) == len(pa)
+                              assert all(u == v or (u == "../" + v and v.startswith("../")) for u,v in zip(wa,pa))
+                              maps += 1
+                          assert maps == 6, "unexpected source-map differences"
+                  with urlopen(row["source"], timeout=60) as response:
+                      assert response.geturl() == row["source"]
+                      source = response.read(row["sourceBytes"] + 1)
+                  assert len(source) == row["sourceBytes"] and hashlib.sha256(source).hexdigest() == row["sourceSha"], "source identity mismatch"
+                  with tarfile.open(fileobj=io.BytesIO(source), mode="r:gz") as tf:
+                      root = "ComfyUI_frontend-c875ee420aa027a359b2953361eb3b356b7bef00/"
+                      notice = tf.extractfile(root + "LICENSE").read(64000)
+                      assert hashlib.sha1(f"blob {len(notice)}".encode() + bytes([0]) + notice).hexdigest() == row["blob"]
+                      package = json.load(tf.extractfile(root + "package.json"))
+                      assert package["license"] == row["ex"] and package["version"] == "1.57.1"
+                      assert tf.getmember(root + "pnpm-lock.yaml").isreg()
+                  Path("stage/ComfyUI-Frontend.LICENSE.txt").write_bytes(notice)
+                  Path("stage",row["sourceAsset"]).write_bytes(source)
+                  Path("stage",name).write_bytes(body)
+                  return row, None
+              except Exception as e:
+                  return row, f"{type(e).__name__}: {e}"
+          
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              results = list(pool.map(verify, entries))
+          accepted = [row for row, error in results if error is None]
+          for row, error in results:
+              print(("HOLD " if error else "PASS ") + row["n"] + (": " + error if error else " · " + row["ex"]))
+          print(f"VERIFIED_WHEELS={len(accepted)}")
+          assert accepted, "No whole wheels passed, nothing to publish"
+          files = sorted(Path("stage").iterdir())
+          Path("stage/SHA256SUMS").write_text("".join(hashlib.sha256(x.read_bytes()).hexdigest() + "  " + x.name + "\n" for x in files), encoding="ascii")
+          public = [{"filename":x["n"],"bytes":x["b"],"sha256":x["sha"],"upstream":x["s"],"license":x["ex"],"corresponding_source_asset":x["sourceAsset"],"source_sha256":x["sourceSha"],"source_commit_archive":x["source"],"publisher_provenance":x["dist"],"publisher_build_sha256":x["distSha"],"license_notice":"ComfyUI-Frontend.LICENSE.txt"} for x in accepted]
+          Path("stage/manifest.json").write_text(json.dumps(public, indent=2) + "\n", encoding="utf-8")
+          PY
+          cat > notes.md <<'EOF'
+          Verified, unmodified Python wheel files used by the Studio installer. The publisher GPL notice is attached. The exact corresponding publisher source archive, with build scripts, is available alongside the wheel at no charge. Keep the corresponding-source information when redistributing.
+          
+          The attached manifest records exact filenames, publisher sources, hashes, and whole-wheel license expressions. This is a partial runtime release, not the installer or the full mirror.
+          EOF
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; inspect rather than replace it.'
+            exit 1
+          fi
+          gh release create "$TAG" stage/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title 'ComfyUI frontend with corresponding source' --notes-file notes.md
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets > draft.json
+          python - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          assets = {x["name"]:x for x in json.loads(Path("draft.json").read_text())["assets"]}
+          local = {x.name:x for x in Path("stage").iterdir()}
+          assert assets.keys() == local.keys(), "Wrong release asset list"
+          for name, p in local.items():
+              data = p.read_bytes()
+              assert assets[name]["size"] == len(data) and assets[name]["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+          PY
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest=false
+          mkdir anonymous
+          while read -r digest filename; do
+            curl -fsSL --retry 2 --retry-all-errors --proto '=https' --max-redirs 4 --max-time 120 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$filename" -o "anonymous/$filename"
+          done < stage/SHA256SUMS
+          (cd anonymous && sha256sum --check ../stage/SHA256SUMS)
+          echo 'Verified public wheel downloads'
