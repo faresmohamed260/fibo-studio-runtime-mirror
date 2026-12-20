@@ -1,0 +1,125 @@
+name: Publish verified Python wheel batch
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-python-wheels-batch-2
+  cancel-in-progress: false
+jobs:
+  mirror:
+    if: github.repository == 'faresmohamed260/fibo-studio-runtime-mirror' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify whole-wheel terms, publish, and test public downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: python-wheels-batch-2
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          mkdir stage
+          python - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from email.parser import BytesParser
+          from pathlib import Path, PurePosixPath
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+          from zipfile import ZipFile
+          import hashlib, io, json, re
+          
+          entries = json.loads(r'''[{"n":"aiohappyeyeballs-2.4.6-py3-none-any.whl","b":14543,"sha":"147ec992cf873d74f5062644332c539fcd42956dc69453fe5204195e560517e1","s":"https://files.pythonhosted.org/packages/44/4c/03fb05f56551828ec67ceb3665e5dc51638042d204983a03b0a1541475b6/aiohappyeyeballs-2.4.6-py3-none-any.whl","ex":"PSF-2.0","legacy":"psf-2.0"},{"n":"aiohappyeyeballs-2.7.1-py3-none-any.whl","b":15038,"sha":"9243213661e29250eb41368e5daa826fc017156c3b8a11440826b2e3ed376472","s":"https://files.pythonhosted.org/packages/71/43/1947f06babed6b3f1d7f38b0c767f52df66bfb2bc10b468c4a7de9eceff2/aiohappyeyeballs-2.7.1-py3-none-any.whl","ex":"PSF-2.0","legacy":"psf-2.0"},{"n":"aiohttp-3.11.12-cp312-cp312-win_amd64.whl","b":437860,"sha":"54775858c7f2f214476773ce785a19ee81d1294a6bedc5cc17225355aab74802","s":"https://files.pythonhosted.org/packages/3d/63/5eca549d34d141bcd9de50d4e59b913f3641559460c739d5e215693cb54a/aiohttp-3.11.12-cp312-cp312-win_amd64.whl","ex":"Apache-2.0","legacy":"apache-2.0"},{"n":"aiohttp-3.14.5-cp312-cp312-win_amd64.whl","b":506141,"sha":"2cc38a4f2b516bef1714e690df87a0e043faf1a7693c82d860091684453d5111","s":"https://files.pythonhosted.org/packages/ae/ce/1f08114679d49655b30a6e0a29858375c94b82c1de1a0bd0a20c2fee8b02/aiohttp-3.14.5-cp312-cp312-win_amd64.whl","ex":"Apache-2.0 AND MIT","legacy":null},{"n":"aiosignal-1.3.2-py2.py3-none-any.whl","b":7597,"sha":"45cde58e409a301715980c2b01d0c28bdde3770d8290b5eb2173759d9acb31a5","s":"https://files.pythonhosted.org/packages/ec/6a/bc7e17a3e87a2985d3e8f4da4cd0f481060eb78fb08596c42be62c90a4d9/aiosignal-1.3.2-py2.py3-none-any.whl","ex":"Apache-2.0","legacy":"apache 2.0"},{"n":"aiosignal-1.4.0-py3-none-any.whl","b":7490,"sha":"053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e","s":"https://files.pythonhosted.org/packages/fb/76/641ae371508676492379f16e2fa48f4e2c11741bd63c48be4b12a6b09cba/aiosignal-1.4.0-py3-none-any.whl","ex":"Apache-2.0","legacy":"apache 2.0"},{"n":"blake3-1.0.12-cp312-cp312-win_amd64.whl","b":218102,"sha":"2601e1ea8994c3403dc0d249c08c02c1bdd28b1ba4f36ca61ce19aa64d203b7b","s":"https://files.pythonhosted.org/packages/84/0f/0680ddecb9b8e7cb33a07430239ff430334e140992efc40c06192fd8741b/blake3-1.0.12-cp312-cp312-win_amd64.whl","ex":"CC0-1.0 OR Apache-2.0","legacy":"cc0-1.0 or apache-2.0"},{"n":"charset_normalizer-3.4.1-cp312-cp312-win_amd64.whl","b":102785,"sha":"6ff8a4a60c227ad87030d76e99cd1698345d4491638dfa6673027c48b3cd395f","s":"https://files.pythonhosted.org/packages/21/5b/1b390b03b1d16c7e382b561c5329f83cc06623916aab983e8ab9239c7d5c/charset_normalizer-3.4.1-cp312-cp312-win_amd64.whl","ex":"MIT","legacy":"mit"},{"n":"charset_normalizer-3.5.3-cp312-cp312-win_amd64.whl","b":214472,"sha":"40b2ba91f0851aa864994b3c7022e4d96d09026717e6a72e44410d6fb3a74a13","s":"https://files.pythonhosted.org/packages/82/78/7913aa5816c1606298274f47caf208efdd4245a0da1e309a13e518cc007b/charset_normalizer-3.5.3-cp312-cp312-win_amd64.whl","ex":"MIT","legacy":"mit"},{"n":"comfy_angle-0.1.1-py3-none-win_amd64.whl","b":5571203,"sha":"beddd2e3b9a67e55f5afaef4da73e3ac704fd88f0cbe6a6f67ce5718d7c7edeb","s":"https://files.pythonhosted.org/packages/69/f2/6cab25faec61e3713bc6dde1edf00a00ae750d2e75561e4b3bfd38eafd6b/comfy_angle-0.1.1-py3-none-win_amd64.whl","ex":"BSD-3-Clause","legacy":null},{"n":"comfyui_workflow_templates-0.11.96-py3-none-any.whl","b":10876,"sha":"3df73f662325ee139a6cdec153bed87acfdb89211e3701b98df04ea8f10c2334","s":"https://files.pythonhosted.org/packages/25/61/e31eb4447f4d1340f1208dcef3c9fd764ac6eb4efc82e18f8a0d3584869f/comfyui_workflow_templates-0.11.96-py3-none-any.whl","ex":"MIT","legacy":"mit"},{"n":"comfyui_workflow_templates_core-0.3.387-py3-none-any.whl","b":85238,"sha":"fcc20d3311e12c7311e59c741e4ef484b8ebd5135f84c781248fd4bf4bd38e64","s":"https://files.pythonhosted.org/packages/87/f2/dc00174cea2ae6cf36238dbb9cdb7e7958d864970fb7a8e86726b562fcc8/comfyui_workflow_templates_core-0.3.387-py3-none-any.whl","ex":"MIT","legacy":null},{"n":"comfyui_workflow_templates_json-0.1.122-py3-none-any.whl","b":4120033,"sha":"1b84cc7bbf73340a2af3215324c7322465f8ee240a6173e65b8fbb0e5cb1b805","s":"https://files.pythonhosted.org/packages/4a/e5/3590585ce97fef87c02bd759efb932fc40ba32a00e722b1782643e49e171/comfyui_workflow_templates_json-0.1.122-py3-none-any.whl","ex":"MIT","legacy":null},{"n":"diffusers-0.41.0-py3-none-any.whl","b":6063887,"sha":"ea8918b7dfd92ce793b6db689a551b8cd25d52c6c0fcd3ade0706a5fd2a25990","s":"https://files.pythonhosted.org/packages/fe/c4/5bf8afd1ff3a8d99da7a18b1067ae0b4e2a037c38f3851890a989c511fd3/diffusers-0.41.0-py3-none-any.whl","ex":"Apache-2.0","legacy":"apache 2.0 license"},{"n":"einops-0.8.2-py3-none-any.whl","b":65638,"sha":"54058201ac7087911181bfec4af6091bb59380360f069276601256a76af08193","s":"https://files.pythonhosted.org/packages/2a/09/f8d8f8f31e4483c10a906437b4ce31bdf3d6d417b73fe33f1a8b59e34228/einops-0.8.2-py3-none-any.whl","ex":"MIT","legacy":"mit"},{"n":"frozenlist-1.5.0-cp312-cp312-win_amd64.whl","b":51329,"sha":"8969190d709e7c48ea386db202d708eb94bdb29207a1f269bab1196ce0dcca1f","s":"https://files.pythonhosted.org/packages/b1/56/4e45136ffc6bdbfa68c29ca56ef53783ef4c2fd395f7cbf99a2624aa9aaa/frozenlist-1.5.0-cp312-cp312-win_amd64.whl","ex":"Apache-2.0","legacy":"apache 2"},{"n":"frozenlist-1.8.0-cp312-cp312-win_amd64.whl","b":44591,"sha":"34187385b08f866104f0c0617404c8eb08165ab1272e884abc89c112e9c00746","s":"https://files.pythonhosted.org/packages/b8/af/38e51a553dd66eb064cdf193841f16f077585d4d28394c2fa6235cb41765/frozenlist-1.8.0-cp312-cp312-win_amd64.whl","ex":"Apache-2.0","legacy":"apache-2.0"},{"n":"h11-0.16.0-py3-none-any.whl","b":37515,"sha":"63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86","s":"https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl","ex":"MIT","legacy":"mit"},{"n":"hf_xet-1.8.2-cp38-abi3-win_amd64.whl","b":4147924,"sha":"314b8ad7f03acfa754cbe42f4e3776da9b5f5e53ee833a5de529ed098cceaaa2","s":"https://files.pythonhosted.org/packages/1c/6a/4339ce338aac94277456b0e9fd6dde4c5673fce39980c23c62847777b704/hf_xet-1.8.2-cp38-abi3-win_amd64.whl","ex":"Apache-2.0","legacy":null},{"n":"huggingface_hub-1.33.0-py3-none-any.whl","b":846435,"sha":"04e434b06e100eddbce9a6e817d72693a7884b10a79bd67ab48080d5c07eb899","s":"https://files.pythonhosted.org/packages/fc/16/963096d224b80909432dc16561a615fd33d2d13beef3ce4c63fa25e40867/huggingface_hub-1.33.0-py3-none-any.whl","ex":"Apache-2.0","legacy":"apache-2.0"},{"n":"hydra_core-1.3.2-py3-none-any.whl","b":154547,"sha":"fa0238a9e31df3373b35b0bfb672c34cc92718d21f81311d8996a16de1141d8b","s":"https://files.pythonhosted.org/packages/c6/50/e0edd38dcd63fb26a8547f13d28f7a008bc4a3fd4eb4ff030673f22ad41a/hydra_core-1.3.2-py3-none-any.whl","ex":"MIT","legacy":"mit"},{"n":"kornia-0.9.2-py3-none-any.whl","b":2214099,"sha":"3b0340c196106fbdd4cbcd2186abe02e4f16c76c2b5e1a3c5e219c849fdd18db","s":"https://files.pythonhosted.org/packages/b9/07/274fef1f0d8e230ef1049a1a1fe89651d090bf5de52a40e4d5e402738290/kornia-0.9.2-py3-none-any.whl","ex":"Apache-2.0","legacy":"apache-2.0"},{"n":"markupsafe-3.0.4-cp312-cp312-win_amd64.whl","b":14303,"sha":"11935df9bf455ed0c04eb87bcd720f02b1fe5e02128a9430f23aed6f93336fc7","s":"https://files.pythonhosted.org/packages/3f/bf/62495e180b7000aaf30000fff849e933f74264638057176cf46852500adc/markupsafe-3.0.4-cp312-cp312-win_amd64.whl","ex":"BSD-3-Clause","legacy":null},{"n":"multidict-6.1.0-cp312-cp312-win_amd64.whl","b":28529,"sha":"188215fc0aafb8e03341995e7c4797860181562380f81ed0a87ff455b70bf1f1","s":"https://files.pythonhosted.org/packages/a3/bf/f332a13486b1ed0496d624bcc7e8357bb8053823e8cd4b9a18edc1d97e73/multidict-6.1.0-cp312-cp312-win_amd64.whl","ex":"Apache-2.0","legacy":"apache 2"},{"n":"multidict-7.3.0-cp312-cp312-win_amd64.whl","b":98523,"sha":"cd2d5b45b50c198508925e8cde52a3ad8d88a236e868f36bb01774edebecd5b2","s":"https://files.pythonhosted.org/packages/7a/9f/4df73f92cde041027e20c2639c89e4b49d83282ee11cc39b9c56362d2eb6/multidict-7.3.0-cp312-cp312-win_amd64.whl","ex":"Apache-2.0","legacy":null},{"n":"pillow-12.1.0-cp312-cp312-win_amd64.whl","b":7033406,"sha":"d70534cea9e7966169ad29a903b99fc507e932069a881d0965a1a84bb57f6c6d","s":"https://files.pythonhosted.org/packages/a7/87/90b358775a3f02765d87655237229ba64a997b87efa8ccaca7dd3e36e7a7/pillow-12.1.0-cp312-cp312-win_amd64.whl","ex":"MIT-CMU","legacy":null},{"n":"pillow-13.0.0-cp312-cp312-win_amd64.whl","b":7272166,"sha":"ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b","s":"https://files.pythonhosted.org/packages/ff/cd/73a79ecdc822076002eb24b5e1e4a530b0bb5310fcb6d239abbec877110b/pillow-13.0.0-cp312-cp312-win_amd64.whl","ex":"MIT-CMU","legacy":null},{"n":"propcache-0.2.1-cp312-cp312-win_amd64.whl","b":44117,"sha":"c214999039d4f2a5b2073ac506bba279945233da8c786e490d411dfc30f855c1","s":"https://files.pythonhosted.org/packages/3b/77/a92c3ef994e47180862b9d7d11e37624fb1c00a16d61faf55115d970628b/propcache-0.2.1-cp312-cp312-win_amd64.whl","ex":"Apache-2.0","legacy":"apache-2.0"},{"n":"propcache-0.5.4-cp312-cp312-win_amd64.whl","b":46190,"sha":"98914de2c4d7f0f9f4a8c6ea4bf05841f4175796941e3ef7d47eb718f22311fb","s":"https://files.pythonhosted.org/packages/58/7b/6e8ef26f6d510a7916064fec68d55fcbfbdf7eb01e377480d66a122152d8/propcache-0.5.4-cp312-cp312-win_amd64.whl","ex":"Apache-2.0","legacy":"apache-2.0"},{"n":"psutil-7.2.2-cp37-abi3-win_amd64.whl","b":137737,"sha":"eb7e81434c8d223ec4a219b5fc1c47d0417b12be7ea866e24fb5ad6e84b3d988","s":"https://files.pythonhosted.org/packages/b4/90/e2159492b5426be0c1fef7acba807a03511f97c5f86b3caeda6ad92351a7/psutil-7.2.2-cp37-abi3-win_amd64.whl","ex":"BSD-3-Clause","legacy":"bsd-3-clause"},{"n":"pydantic_core-2.33.1-cp312-cp312-win_amd64.whl","b":1956848,"sha":"1c607801d85e2e123357b3893f82c97a42856192997b95b4d8325deb1cd0c5f4","s":"https://files.pythonhosted.org/packages/02/28/58442ad1c22b5b6742b992ba9518420235adced665513868f99a1c2638a5/pydantic_core-2.33.1-cp312-cp312-win_amd64.whl","ex":"MIT","legacy":"mit"},{"n":"python_dotenv-1.2.4-py3-none-any.whl","b":23266,"sha":"42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc","s":"https://files.pythonhosted.org/packages/60/d1/38f3a3405989a89ac18390803e70c6ad7c7760da4f9b83cbeca0c44a0c72/python_dotenv-1.2.4-py3-none-any.whl","ex":"BSD-3-Clause","legacy":"bsd-3-clause"},{"n":"pyyaml-6.0.5-cp312-cp312-win_amd64.whl","b":154977,"sha":"f570b8a68c24563f835c398a63114daabc93edac6d96500018bf944ebe6b3e17","s":"https://files.pythonhosted.org/packages/53/e8/1f393fa258c0f26d284e8d511b928106754871d2b62a1bb3365aaf220540/pyyaml-6.0.5-cp312-cp312-win_amd64.whl","ex":"MIT","legacy":"mit"},{"n":"regex-2026.12.19-cp312-cp312-win_amd64.whl","b":285556,"sha":"8c4933dc5f379102be00782062219e1a4529577facc34b232f621d7a1536813f","s":"https://files.pythonhosted.org/packages/e4/fb/deaa8af3fee0571ea48060cfc0fffd9a081576ddc1f6acb06395fe768d43/regex-2026.12.19-cp312-cp312-win_amd64.whl","ex":"Apache-2.0 AND CNRI-Python","legacy":null},{"n":"requests-2.32.3-py3-none-any.whl","b":64928,"sha":"70761cfe03c773ceb22aa2f671b4757976145175cdfca038c02654d061d6dcc6","s":"https://files.pythonhosted.org/packages/f9/9b/335f9764261e915ed497fcdeb11df5dfd6f7bf257d4a6a2a686d80da4d54/requests-2.32.3-py3-none-any.whl","ex":"Apache-2.0","legacy":"apache-2.0"},{"n":"requests-2.34.2-py3-none-any.whl","b":73075,"sha":"2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0","s":"https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl","ex":"Apache-2.0","legacy":"apache-2.0"},{"n":"rich-15.0.0-py3-none-any.whl","b":310654,"sha":"33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb","s":"https://files.pythonhosted.org/packages/82/3b/64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5/rich-15.0.0-py3-none-any.whl","ex":"MIT","legacy":"mit"},{"n":"sentencepiece-0.2.3-cp312-cp312-win_amd64.whl","b":1655435,"sha":"972af959c63cde446210a8935524806820c253afa4b0a97d83c206b857085f44","s":"https://files.pythonhosted.org/packages/b5/78/47be22c27976afed9f88cb9bcdb225abb37991c1ff442a9234e64e7a3d23/sentencepiece-0.2.3-cp312-cp312-win_amd64.whl","ex":"Apache-2.0","legacy":null},{"n":"setuptools-84.2.1-py3-none-any.whl","b":876263,"sha":"ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2","s":"https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl","ex":"MIT","legacy":null},{"n":"shellingham-1.5.4-py2.py3-none-any.whl","b":9755,"sha":"7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686","s":"https://files.pythonhosted.org/packages/e0/f9/0595336914c5619e5f28a1fb793285925a8cd4b432c9da0a987836c7f822/shellingham-1.5.4-py2.py3-none-any.whl","ex":"ISC","legacy":"isc license"},{"n":"simpleeval-1.0.8-py3-none-any.whl","b":18925,"sha":"c9c4ff42879ebf0c05f6562cb81031869948916be343bcc950b81fcc081fe9ce","s":"https://files.pythonhosted.org/packages/12/33/d1ecd9f4f5f272b36ad7b268e307ba0a59c109d8ad134a231cda780baac9/simpleeval-1.0.8-py3-none-any.whl","ex":"MIT","legacy":"mit"},{"n":"spandrel-0.4.2-py3-none-any.whl","b":320811,"sha":"6c93e3ecbeb0e548fd2df45a605472b34c1614287c56b51bb33cdef7ae5235b5","s":"https://files.pythonhosted.org/packages/74/31/411ea965835534c43d4b98d451968354876e0e867ea1fd42669e4cca0732/spandrel-0.4.2-py3-none-any.whl","ex":"MIT","legacy":"mit"},{"n":"sqlalchemy-2.1.10-cp312-cp312-win_amd64.whl","b":2453145,"sha":"2faf5052c3b926878e292fca21d02b440f1df1d354235be3460bd0991f59600e","s":"https://files.pythonhosted.org/packages/29/ac/555f1b086d0ad64292e7f92f5747fb1a456eee91b77ad798410e2a868308/sqlalchemy-2.1.10-cp312-cp312-win_amd64.whl","ex":"MIT","legacy":null},{"n":"trampoline-0.1.2-py3-none-any.whl","b":5173,"sha":"36cc9a4ff9811843d177fc0e0740efbd7da39eadfe6e50c9e2937cbc06d899d9","s":"https://files.pythonhosted.org/packages/73/54/d2805324fb746d8da86d3844bee4f55c0cfd6c136de61b713772d44c5bea/trampoline-0.1.2-py3-none-any.whl","ex":"MIT","legacy":"mit"},{"n":"transformers-5.20.0-py3-none-any.whl","b":12826514,"sha":"5f4afd201f9ae5118b006513a0f647962b531de5592043e558a66d326378685b","s":"https://files.pythonhosted.org/packages/a2/3c/4ba88b706fee225aa71b147f51a753622405980a816b76d7e199a57f1804/transformers-5.20.0-py3-none-any.whl","ex":"Apache-2.0","legacy":"apache 2.0 license"},{"n":"typing_extensions-4.16.0-py3-none-any.whl","b":45571,"sha":"481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8","s":"https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl","ex":"PSF-2.0","legacy":null},{"n":"urllib3-1.26.20-py2.py3-none-any.whl","b":144225,"sha":"0ed14ccfbf1c30a9072c7ca157e4319b70d65f623e91e7b32fadb2853431016e","s":"https://files.pythonhosted.org/packages/33/cf/8435d5a7159e2a9c83a95896ed596f68cf798005fe107cc655b5c5c14704/urllib3-1.26.20-py2.py3-none-any.whl","ex":"MIT","legacy":"mit"},{"n":"win32_setctime-1.2.1-py3-none-any.whl","b":4215,"sha":"a9edc685b35414bec69392c866ed82456ad125ac4a6a4b703ec1d8b462d4f477","s":"https://files.pythonhosted.org/packages/bd/df/5593480bc1e932eeae28e4fa182ab68174edd0d77409ced3b6491d02d1d5/win32_setctime-1.2.1-py3-none-any.whl","ex":"MIT","legacy":"mit license"},{"n":"yarl-1.18.3-cp312-cp312-win_amd64.whl","b":90399,"sha":"7e2ee16578af3b52ac2f334c3b1f92262f47e02cc6193c598502bd46f5cd1477","s":"https://files.pythonhosted.org/packages/34/45/0e055320daaabfc169b21ff6174567b2c910c45617b0d79c68d7ab349b02/yarl-1.18.3-cp312-cp312-win_amd64.whl","ex":"Apache-2.0","legacy":"apache-2.0"},{"n":"yarl-1.25.1-cp312-cp312-win_amd64.whl","b":102593,"sha":"7d575b54cb3863ef9bc290ea4b009999d55dc237326131e4853cf33e888fee03","s":"https://files.pythonhosted.org/packages/bb/cc/51a7b4abf4ac593b8e7eb3794b28e5a35ae26eed8bc04787628d215af82f/yarl-1.25.1-cp312-cp312-win_amd64.whl","ex":"Apache-2.0","legacy":"apache-2.0"}]''')
+          allowed = {"MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "PSF-2.0",
+                     "Apache-2.0 AND MIT", "Apache-2.0 OR BSD-2-Clause", "MIT-CMU",
+                     "Apache-2.0 AND CNRI-Python", "ISC", "CC0-1.0 OR Apache-2.0"}
+          
+
+          def verify(row):
+              name = row["n"]
+              try:
+                  assert re.fullmatch(r"[A-Za-z0-9_.+-]+\.whl", name)
+                  assert row["ex"] in allowed and row["b"] < 50_000_000
+                  assert urlsplit(row["s"]).netloc == "files.pythonhosted.org"
+                  with urlopen(row["s"], timeout=20) as r:
+                      assert urlsplit(r.geturl()).netloc == "files.pythonhosted.org"
+                      body = r.read(row["b"] + 1)
+                  assert len(body) == row["b"] and hashlib.sha256(body).hexdigest() == row["sha"], "file identity mismatch"
+                  with ZipFile(io.BytesIO(body)) as z:
+                      locations = [x for x in z.infolist() if x.filename.count("/") == 1 and x.filename.endswith(".dist-info/METADATA")]
+                      assert len(locations) == 1 and locations[0].file_size <= 500_000, "unexpected METADATA"
+                      loc = locations[0]
+                      m = BytesParser().parsebytes(z.read(loc))
+                      modern = m.get_all("License-Expression", [])
+                      if row["legacy"] is None:
+                          assert modern == [row["ex"]], "whole-wheel license missing or different"
+                      elif modern:
+                          assert modern == [row["ex"]], "whole-wheel license conflicts with publisher metadata"
+                      else:
+                          claim = " ".join(str(m.get("License", "")).lower().split())
+                          assert claim == row["legacy"], "exact legacy license doesn't match release declaration"
+                      declared = m.get_all("License-File", [])
+                      root = loc.filename.rsplit("/", 1)[0] + "/"
+                      candidates = [(declared_name, True) for declared_name in declared]
+                      if not candidates:
+                          candidates = [(x.filename, False) for x in z.infolist()
+                                        if (x.filename.startswith(root) or "/" not in x.filename)
+                                        and re.match(r"^(licen[cs]e|copying)(?:[._-]|$)", PurePosixPath(x.filename).name, re.I)]
+                      assert candidates, "no whole-wheel license notice located"
+                      for item, from_metadata in candidates:
+                          p = PurePosixPath(item)
+                          assert not p.is_absolute() and ".." not in p.parts and chr(92) not in item
+                          if from_metadata:
+                              formatted = [root + "licenses/" + item, root + item, item]
+                              selected = next((path for path in formatted if path in z.namelist()), None)
+                              assert selected is not None, "declared license missing"
+                          else:
+                              selected = item
+                          assert z.getinfo(selected).file_size > 0, "notice empty"
+                  Path("stage",name).write_bytes(body)
+                  return row, None
+              except Exception as e:
+                  return row, f"{type(e).__name__}: {e}"
+          
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              results = list(pool.map(verify, entries))
+          accepted = [row for row, error in results if error is None]
+          for row, error in results:
+              print(("HOLD " if error else "PASS ") + row["n"] + (": " + error if error else " · " + row["ex"]))
+          print(f"VERIFIED_WHEELS={len(accepted)}")
+          assert accepted, "No whole wheels passed, nothing to publish"
+          Path("stage/SHA256SUMS").write_text("".join(x["sha"] + "  " + x["n"] + "\n" for x in accepted), encoding="ascii")
+          public = [{"filename":x["n"],"bytes":x["b"],"sha256":x["sha"],"upstream":x["s"],"license":x["ex"]} for x in accepted]
+          Path("stage/manifest.json").write_text(json.dumps(public, indent=2) + "\n", encoding="utf-8")
+          PY
+          cat > notes.md <<'EOF'
+          Verified, unmodified Python wheel files used by the Studio installer. Each wheel retains its declared license notices.
+          
+          The attached manifest records exact filenames, publisher sources, hashes, and whole-wheel license expressions. This is a partial runtime release, not the installer or the full mirror.
+          EOF
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; inspect rather than replace it.'
+            exit 1
+          fi
+          gh release create "$TAG" stage/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title 'Verified Python wheels · batch 2' --notes-file notes.md
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets > draft.json
+          python - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          assets = {x["name"]:x for x in json.loads(Path("draft.json").read_text())["assets"]}
+          local = {x.name:x for x in Path("stage").iterdir()}
+          assert assets.keys() == local.keys(), "Wrong release asset list"
+          for name, p in local.items():
+              data = p.read_bytes()
+              assert assets[name]["size"] == len(data) and assets[name]["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+          PY
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest=false
+          mkdir anonymous
+          while read -r digest filename; do
+            curl -fsSL --retry 2 --retry-all-errors --proto '=https' --max-redirs 4 --max-time 35 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$filename" -o "anonymous/$filename"
+          done < stage/SHA256SUMS
+          (cd anonymous && sha256sum --check ../stage/SHA256SUMS)
+          echo 'Verified public wheel downloads'
