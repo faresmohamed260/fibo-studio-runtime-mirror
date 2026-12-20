@@ -67,7 +67,7 @@ jobs:
                   assert "redistribution and use in source and binary forms" in notice and "may be used to endorse or promote products" in notice
                   Path("stage/ANTLR4-LICENSE.txt").write_bytes(license_bytes)
                   row["notice"] = license_url
-              Path("stage",name).write_bytes(body)
+                  Path("stage",name).write_bytes(body)
                   return row, None
               except Exception as e:
                   return row, f"{type(e).__name__}: {e}"
