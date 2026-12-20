@@ -1,0 +1,114 @@
+name: Publish verified Python wheel batch
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-wheel-with-notices
+  cancel-in-progress: false
+jobs:
+  mirror:
+    if: github.repository == 'faresmohamed260/fibo-studio-runtime-mirror' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify whole-wheel terms, publish, and test public downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: torchaudio-wheel-1
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          mkdir stage
+          python - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from email.parser import BytesParser
+          from pathlib import Path, PurePosixPath
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+          from zipfile import ZipFile
+          import hashlib, io, json, re
+          
+          entries = json.loads(r'''[{"n":"torchaudio-2.9.1+cu130-cp312-cp312-win_amd64.whl","b":2284785,"sha":"7533a17bed21e5b86b8c49fd79656779779f2c991aef2804af6f318d2022ea6a","s":"https://download.pytorch.org/whl/cu130/torchaudio-2.9.1%2Bcu130-cp312-cp312-win_amd64.whl","m":"inspect-exact-distribution-and-notices","ex":"BSD-2-Clause","ll":"","class":"","blob":"1bec23eaf1dd562ae3d3216420b1b1bbfbd39cbc","notice":"TorchAudio.LICENSE.txt","source":"https://raw.githubusercontent.com/pytorch/audio/v2.9.1/LICENSE"}]''')
+          allowed = {"MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0",
+                     "Apache-2.0 AND MIT", "Apache-2.0 OR BSD-2-Clause"}
+          
+          def verify(row):
+              name = row["n"]
+              try:
+                  assert re.fullmatch(r"[A-Za-z0-9_.+-]+\.whl", name)
+                  assert row["ex"] in allowed and row["b"] < 9_000_000
+                  assert urlsplit(row["s"]).netloc == "download.pytorch.org"
+                  with urlopen(row["s"], timeout=20) as r:
+                      assert urlsplit(r.geturl()).netloc == "download.pytorch.org"
+                      body = r.read(row["b"] + 1)
+                  assert len(body) == row["b"] and hashlib.sha256(body).hexdigest() == row["sha"], "file identity mismatch"
+                  with ZipFile(io.BytesIO(body)) as z:
+                      locations = [x for x in z.infolist() if x.filename.endswith(".dist-info/METADATA")]
+                      assert len(locations) == 1 and locations[0].file_size <= 500_000, "unexpected METADATA"
+                      loc = locations[0]
+                      m = BytesParser().parsebytes(z.read(loc))
+                      assert m.get("Name").lower() == "torchaudio" and str(m.get("Version")) == "2.9.1+cu130"
+                      claims = m.get_all("License-Expression", [])
+                      assert not claims or claims == [row["ex"]], "conflicting distribution terms"
+                      files = [i for i in z.infolist() if i.filename.endswith((".dll",".pyd",".exe",".so",".lib"))]
+                      assert files and all(re.fullmatch(r"torchaudio/lib/(?:libtorchaudio|_torchaudio)[A-Za-z0-9_.-]*\.(?:dll|pyd)", i.filename) for i in files), "Unexpected bundled binaries in whole wheel"
+                      notices = [i for i in z.infolist() if i.filename.startswith("torchaudio-") and PurePosixPath(i.filename).name.upper() in ("LICENSE","LICENSE.TXT")]
+                      assert len(notices) == 1 and 0 < notices[0].file_size < 64000, "missing embedded license notice"
+                      embedded = " ".join(z.read(notices[0]).decode().split())
+                  with urlopen(row["source"], timeout=20) as response:
+                      assert urlsplit(response.geturl()).netloc == "raw.githubusercontent.com"
+                      notice = response.read(64_001)
+                  assert 0 < len(notice) <= 64_000
+                  assert hashlib.sha1(f"blob {len(notice)}".encode() + bytes([0]) + notice).hexdigest() == row["blob"], "publisher notice changed"
+                  assert embedded == " ".join(notice.decode().split()), "embedded license differs from publisher notice"
+                  Path("stage",row["notice"]).write_bytes(notice)
+                  Path("stage",name).write_bytes(body)
+                  return row, None
+              except Exception as e:
+                  return row, f"{type(e).__name__}: {e}"
+          
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              results = list(pool.map(verify, entries))
+          accepted = [row for row, error in results if error is None]
+          for row, error in results:
+              print(("HOLD " if error else "PASS ") + row["n"] + (": " + error if error else " · " + row["ex"]))
+          print(f"VERIFIED_WHEELS={len(accepted)}")
+          assert accepted, "No whole wheels passed, nothing to publish"
+          files = sorted(Path("stage").iterdir())
+          Path("stage/SHA256SUMS").write_text("".join(hashlib.sha256(x.read_bytes()).hexdigest() + "  " + x.name + "\n" for x in files), encoding="ascii")
+          public = [{"filename":x["n"],"bytes":x["b"],"sha256":x["sha"],"upstream":x["s"],"license":x["ex"],"license_notice":x["notice"],"license_notice_source":x["source"]} for x in accepted]
+          Path("stage/manifest.json").write_text(json.dumps(public, indent=2) + "\n", encoding="utf-8")
+          PY
+          cat > notes.md <<'EOF'
+          Verified, unmodified Python wheel files used by the Studio installer. Keep the attached publisher license notice with the corresponding wheel, as listed in the manifest. The installer must carry those notices when it uses these assets.
+          
+          The attached manifest records exact filenames, publisher sources, hashes, and whole-wheel license expressions. This is a partial runtime release, not the installer or the full mirror.
+          EOF
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; inspect rather than replace it.'
+            exit 1
+          fi
+          gh release create "$TAG" stage/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title 'Verified Python wheels · batch 4' --notes-file notes.md
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets > draft.json
+          python - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          assets = {x["name"]:x for x in json.loads(Path("draft.json").read_text())["assets"]}
+          local = {x.name:x for x in Path("stage").iterdir()}
+          assert assets.keys() == local.keys(), "Wrong release asset list"
+          for name, p in local.items():
+              data = p.read_bytes()
+              assert assets[name]["size"] == len(data) and assets[name]["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+          PY
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest=false
+          mkdir anonymous
+          while read -r digest filename; do
+            encoded="${filename//+/%2B}"
+            curl -fsSL --retry 2 --retry-all-errors --proto '=https' --max-redirs 4 --max-time 35 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$encoded" -o "anonymous/$filename"
+          done < stage/SHA256SUMS
+          (cd anonymous && sha256sum --check ../stage/SHA256SUMS)
+          echo 'Verified public wheel downloads'
