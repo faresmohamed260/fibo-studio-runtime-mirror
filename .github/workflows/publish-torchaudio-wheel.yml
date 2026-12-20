@@ -55,7 +55,8 @@ jobs:
                       claims = m.get_all("License-Expression", [])
                       assert not claims or claims == [row["ex"]], "conflicting distribution terms"
                       files = [i for i in z.infolist() if i.filename.endswith((".dll",".pyd",".exe",".so",".lib"))]
-                      assert files and all(re.fullmatch(r"torchaudio/lib/(?:libtorchaudio|_torchaudio)[A-Za-z0-9_.-]*\.(?:dll|pyd)", i.filename) for i in files), "Unexpected bundled binaries in whole wheel"
+                      expected = {"torchaudio/lib/_torchaudio.pyd", "torchaudio/lib/libtorchaudio.pyd", "torchaudio/lib/libctc_prefix_decoder.pyd", "torchaudio/lib/pybind11_prefixctc.pyd"}
+                      assert {i.filename for i in files} == expected, "Unexpected bundled binaries in whole wheel"
                       notices = [i for i in z.infolist() if i.filename.startswith("torchaudio-") and PurePosixPath(i.filename).name.upper() in ("LICENSE","LICENSE.TXT")]
                       assert len(notices) == 1 and 0 < notices[0].file_size < 64000, "missing embedded license notice"
                       embedded = " ".join(z.read(notices[0]).decode().split())
