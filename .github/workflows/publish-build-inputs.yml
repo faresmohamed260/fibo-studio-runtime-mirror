@@ -1,0 +1,110 @@
+name: Publish verified Python source build inputs
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-build-inputs-1
+  cancel-in-progress: false
+jobs:
+  mirror:
+    if: github.repository == 'faresmohamed260/fibo-studio-runtime-mirror' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify whole-wheel terms, publish, and test public downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: build-inputs-1
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          mkdir stage
+          python - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from email.parser import BytesParser
+          from pathlib import Path, PurePosixPath
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+          from zipfile import ZipFile
+          import hashlib, io, json, re, tarfile
+          
+          entries = json.loads(r'''[{"n":"antlr4-python3-runtime-4.9.3.tar.gz","sha":"f224469b4168294902bb1efa80a8bf7855f24c99aef99cbefc1bcd3cce77881b","b":117034,"s":"https://files.pythonhosted.org/packages/3e/38/7859ff46355f76f8d19459005ca000b6e7012f2f1ca597746cbcd1fbfe5e/antlr4-python3-runtime-4.9.3.tar.gz","ex":"BSD-3-Clause","claim":"BSD"},{"n":"iopath-0.1.10.tar.gz","sha":"3311c16a4d9137223e20f141655759933e1eda24f8bff166af834af3c645ef01","b":42226,"s":"https://files.pythonhosted.org/packages/72/73/b3d451dfc523756cf177d3ebb0af76dc7751b341c60e2a21871be400ae29/iopath-0.1.10.tar.gz","ex":"MIT","claim":"MIT licensed, as found in the LICENSE file"}]''')
+          allowed = {"MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0",
+                     "Apache-2.0 AND MIT", "Apache-2.0 OR BSD-2-Clause"}
+          
+          def verify(row):
+              name = row["n"]
+              try:
+                  assert re.fullmatch(r"[A-Za-z0-9_.+-]+\.tar\.gz", name)
+                  assert row["ex"] in allowed and row["b"] < 150_000
+                  assert urlsplit(row["s"]).netloc == "files.pythonhosted.org"
+                  with urlopen(row["s"], timeout=20) as r:
+                      assert urlsplit(r.geturl()).netloc == "files.pythonhosted.org"
+                      body = r.read(row["b"] + 1)
+                  assert len(body) == row["b"] and hashlib.sha256(body).hexdigest() == row["sha"], "file identity mismatch"
+                  with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as z:
+                      root = name.removesuffix(".tar.gz") + "/"
+                      mfile = z.getmember(root + "PKG-INFO")
+                      assert mfile.isreg() and 0 < mfile.size < 64_000
+                      m = BytesParser().parsebytes(z.extractfile(mfile).read())
+                      assert " ".join(str(m.get("License", "")).split()) == row["claim"], "exact distribution license mismatch"
+                      candidates = [f for f in z.getmembers() if f.isreg()
+                                    and f.name.startswith(root) and f.name.count("/") == 1
+                                    and re.match(r"^(license|copying)(?:[._-]|$)", PurePosixPath(f.name).name, re.I)]
+                      assert candidates, "published archive is missing its license notice"
+                      for f in candidates:
+                          assert 0 < f.size < 64_000, "unexpected notice size"
+                      notice = " ".join(" ".join(z.extractfile(f).read().decode("utf-8", "replace").lower().split())
+                                         for f in candidates)
+                      if row["ex"] == "MIT":
+                          assert "permission is hereby granted, free of charge" in notice and "without warranty" in notice
+                      else:
+                          assert "redistribution and use in source and binary forms" in notice and "may be used to endorse or promote products" in notice
+                  Path("stage",name).write_bytes(body)
+                  return row, None
+              except Exception as e:
+                  return row, f"{type(e).__name__}: {e}"
+          
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              results = list(pool.map(verify, entries))
+          accepted = [row for row, error in results if error is None]
+          for row, error in results:
+              print(("HOLD " if error else "PASS ") + row["n"] + (": " + error if error else " · " + row["ex"]))
+          print(f"VERIFIED_SOURCES={len(accepted)}")
+          assert accepted, "No whole wheels passed, nothing to publish"
+          Path("stage/SHA256SUMS").write_text("".join(x["sha"] + "  " + x["n"] + "\n" for x in accepted), encoding="ascii")
+          public = [{"filename":x["n"],"bytes":x["b"],"sha256":x["sha"],"upstream":x["s"],"license":x["ex"]} for x in accepted]
+          Path("stage/manifest.json").write_text(json.dumps(public, indent=2) + "\n", encoding="utf-8")
+          PY
+          cat > notes.md <<'EOF'
+          Verified, unmodified source distributions used by the Studio installer to build wheels offline. Each archive retains its publisher license notice.
+          
+          The attached manifest records exact filenames, publisher sources, hashes, and whole-distribution license terms. This is a partial runtime release, not the installer or the full mirror.
+          EOF
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; inspect rather than replace it.'
+            exit 1
+          fi
+          gh release create "$TAG" stage/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title 'Verified Python source build inputs' --notes-file notes.md
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets > draft.json
+          python - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          assets = {x["name"]:x for x in json.loads(Path("draft.json").read_text())["assets"]}
+          local = {x.name:x for x in Path("stage").iterdir()}
+          assert assets.keys() == local.keys(), "Wrong release asset list"
+          for name, p in local.items():
+              data = p.read_bytes()
+              assert assets[name]["size"] == len(data) and assets[name]["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+          PY
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest=false
+          mkdir anonymous
+          while read -r digest filename; do
+            curl -fsSL --retry 2 --retry-all-errors --proto '=https' --max-redirs 4 --max-time 35 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$filename" -o "anonymous/$filename"
+          done < stage/SHA256SUMS
+          (cd anonymous && sha256sum --check ../stage/SHA256SUMS)
+          echo 'Verified public source downloads'
