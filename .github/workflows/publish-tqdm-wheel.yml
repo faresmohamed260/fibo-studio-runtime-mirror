@@ -1,0 +1,131 @@
+name: Publish verified Python wheel batch
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-tqdm-with-source-1
+  cancel-in-progress: false
+jobs:
+  mirror:
+    if: github.repository == 'faresmohamed260/fibo-studio-runtime-mirror' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify whole-wheel terms, publish, and test public downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: tqdm-with-source-1
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          mkdir stage
+          python - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from email.parser import BytesParser
+          from pathlib import Path, PurePosixPath
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+          from zipfile import ZipFile
+          import hashlib, io, json, re, tarfile
+          
+          entries = json.loads(r'''[{"n":"tqdm-4.70.2-py3-none-any.whl","b":80326,"sha":"5420da0446299e28e4ffacbf567e78f76c304202c830ce2d8333284137ec592e","s":"https://files.pythonhosted.org/packages/62/3b/1be88874b4a3ba59026e1eb28bf3a1e9b56641162e86cbfd38baeb3282d9/tqdm-4.70.2-py3-none-any.whl","m":"publisher-metadata-match-not-redistribution-clearance","ex":"MPL-2.0 AND MIT","ll":"MPL-2.0 AND MIT","class":"","legacy":"mpl-2.0 and mit","src":{"project":"tqdm","n":"tqdm-4.70.2.tar.gz","s":"https://files.pythonhosted.org/packages/68/5d/76f17d96e65e5f163a14e16be5e52e6b86aab549c9fd36a016e731256081/tqdm-4.70.2.tar.gz","b":167685,"sha":"ade66c02b42aad5b97ae4ac56d6a3811e1bba404be081ae325e95d510f39079c"},"pkg":"tqdm"}]''')
+          allowed = {"MPL-2.0", "MPL-2.0 AND MIT", "GPL-3.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "PSF-2.0",
+                     "Apache-2.0 AND MIT", "Apache-2.0 OR BSD-2-Clause", "MIT-CMU",
+                     "Apache-2.0 AND CNRI-Python", "ISC", "CC0-1.0 OR Apache-2.0"}
+          
+
+          def verify(row):
+              name = row["n"]
+              try:
+                  assert re.fullmatch(r"[A-Za-z0-9_.+-]+\.whl", name)
+                  assert row["ex"] in allowed and row["b"] < 50_000_000
+                  assert urlsplit(row["s"]).netloc == "files.pythonhosted.org"
+                  with urlopen(row["s"], timeout=20) as r:
+                      assert urlsplit(r.geturl()).netloc == "files.pythonhosted.org"
+                      body = r.read(row["b"] + 1)
+                  assert len(body) == row["b"] and hashlib.sha256(body).hexdigest() == row["sha"], "file identity mismatch"
+                  with ZipFile(io.BytesIO(body)) as z:
+                      locations = [x for x in z.infolist() if x.filename.count("/") == 1 and x.filename.endswith(".dist-info/METADATA")]
+                      assert len(locations) == 1 and locations[0].file_size <= 500_000, "unexpected METADATA"
+                      loc = locations[0]
+                      m = BytesParser().parsebytes(z.read(loc))
+                      modern = m.get_all("License-Expression", [])
+                      if row["legacy"] is None:
+                          assert modern == [row["ex"]], "whole-wheel license missing or different"
+                      elif modern:
+                          assert modern == [row["ex"]], "whole-wheel license conflicts with publisher metadata"
+                      else:
+                          claim = " ".join(str(m.get("License", "")).lower().split())
+                          assert claim == row["legacy"], "exact legacy license doesn't match release declaration"
+                      src = row["src"]
+                      assert re.fullmatch(r"[A-Za-z0-9_.-]+\.tar\.gz", src["n"])
+                      assert src["b"] < 30_000_000 and urlsplit(src["s"]).netloc == "files.pythonhosted.org"
+                      with urlopen(src["s"], timeout=30) as r:
+                          assert urlsplit(r.geturl()).netloc == "files.pythonhosted.org"
+                          source = r.read(src["b"] + 1)
+                      assert len(source) == src["b"] and hashlib.sha256(source).hexdigest() == src["sha"], "source identity mismatch"
+                      with tarfile.open(fileobj=io.BytesIO(source), mode="r:gz") as tf:
+                          files = {f.name.split("/", 1)[1]: f for f in tf if f.isreg() and "/" in f.name}
+                          notices = [x for x in files if "/" not in x and re.match(r"^(licen[cs]e|copying)(?:[._-]|$)",x,re.I)]
+                          assert notices, "source license notice missing"
+                          license_bytes = tf.extractfile(files["LICENCE"]).read(32000)
+                          assert hashlib.sha1(f"blob {len(license_bytes)}".encode() + bytes([0]) + license_bytes).hexdigest() == "194caf554f8f10ba4cac8a81b631a61d0d81f60d", "Exact publisher notice differs"
+                          texts = " ".join(tf.extractfile(files[x]).read(250001).decode("utf-8", "replace") for x in notices).lower()
+                          expected = "gnu general public license" if row["ex"] == "GPL-3.0" else "mozilla public licence"
+                          assert expected in texts, "source notice does not match"
+                          if row["ex"] == "MPL-2.0 AND MIT":
+                              assert "permission is hereby granted" in texts, "MIT notice missing"
+                          shipped = [f for f in z.infolist() if not f.is_dir() and f.filename.startswith(row["pkg"] + "/")]
+                          assert shipped, "wheel package body missing"
+                          for f in shipped:
+                              g = files.get(f.filename) or files.get("src/" + f.filename)
+                              assert g is not None and g.size == f.file_size and g.size <= 30_000_000 and tf.extractfile(g).read() == z.read(f), "exact source mismatch: " + f.filename
+                      Path("stage",src["n"]).write_bytes(source)
+                  Path("stage",name).write_bytes(body)
+                  return row, None
+              except Exception as e:
+                  return row, f"{type(e).__name__}: {e}"
+          
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              results = list(pool.map(verify, entries))
+          accepted = [row for row, error in results if error is None]
+          for row, error in results:
+              print(("HOLD " if error else "PASS ") + row["n"] + (": " + error if error else " · " + row["ex"]))
+          print(f"VERIFIED_WHEELS={len(accepted)}")
+          assert accepted, "No whole wheels passed, nothing to publish"
+          Path("stage/SHA256SUMS").write_text("".join(x["sha"] + "  " + x["n"] + "\n" + x["src"]["sha"] + "  " + x["src"]["n"] + "\n" for x in accepted), encoding="ascii")
+          public = [{"filename":x["n"],"bytes":x["b"],"sha256":x["sha"],"upstream":x["s"],"license":x["ex"],"corresponding_source_asset":x["src"]["n"],"corresponding_source_hash":x["src"]["sha"]} for x in accepted]
+          Path("stage/manifest.json").write_text(json.dumps(public, indent=2) + "\n", encoding="utf-8")
+          PY
+          cat > notes.md <<'EOF'
+          Verified, unmodified Python wheel files used by the Studio installer. Each exact wheel is accompanied by its publisher's matching source archive and license notices. Source archives are offered alongside the corresponding wheels at no charge.
+          
+          The attached manifest records exact filenames, publisher sources, hashes, and whole-wheel license expressions. This is a partial runtime release, not the installer or the full mirror.
+          EOF
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; inspect rather than replace it.'
+            exit 1
+          fi
+          gh release create "$TAG" stage/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title 'Verified Python wheels · batch 2' --notes-file notes.md
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets > draft.json
+          python - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          assets = {x["name"]:x for x in json.loads(Path("draft.json").read_text())["assets"]}
+          local = {x.name:x for x in Path("stage").iterdir()}
+          assert assets.keys() == local.keys(), "Wrong release asset list"
+          for name, p in local.items():
+              data = p.read_bytes()
+              assert assets[name]["size"] == len(data) and assets[name]["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+          PY
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest=false
+          mkdir anonymous
+          while read -r digest filename; do
+            curl -fsSL --retry 2 --retry-all-errors --proto '=https' --max-redirs 4 --max-time 35 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$filename" -o "anonymous/$filename"
+          done < stage/SHA256SUMS
+          (cd anonymous && sha256sum --check ../stage/SHA256SUMS)
+          echo 'Verified public wheel downloads'
