@@ -1,0 +1,164 @@
+name: Publish verified Windows runtime core
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-windows-runtime-core
+  cancel-in-progress: false
+jobs:
+  mirror:
+    if: github.repository == 'faresmohamed260/fibo-studio-runtime-mirror' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Download and verify exact publisher files on this runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/stage"
+          cd "$RUNNER_TEMP"
+          python - <<'PY'
+          from email.parser import BytesParser
+          from pathlib import Path, PurePosixPath
+          from urllib.parse import urlsplit
+          from urllib.request import Request, urlopen
+          from zipfile import ZipFile
+          import base64, hashlib, json, re, xml.etree.ElementTree as ET
+
+          entries = json.loads(r'''[
+           {"n":"python.3.12.9.nupkg","kind":"nupkg","id":"python","v":"3.12.9","b":14469008,
+            "sha512_b64":"qcthpMDQ45qt80ZccJCfsJE3RoxVJtUh1IVFPR/P270SAWZAnclXz2VxxSgQqRyvTZYgKqm8hCi3BdI3VLrOUg==",
+            "s":"https://api.nuget.org/v3-flatcontainer/python/3.12.9/python.3.12.9.nupkg","host":"api.nuget.org","ex":"PSF-2.0",
+            "notices":[["CPython.LICENSE.txt","https://raw.githubusercontent.com/python/cpython/v3.12.9/LICENSE","f26bcf4d2de6eb136e31006ca3ab447d5e488adf"]]},
+           {"n":"torch-2.9.1+cu130-cp312-cp312-win_amd64.whl","kind":"whl","id":"torch","v":"2.9.1+cu130","b":1862081240,
+            "sha":"cd3232a562ad2a2699d48130255e1b24c07dfe694a40dcd24fad683c752de121",
+            "s":"https://download.pytorch.org/whl/cu130/torch-2.9.1%2Bcu130-cp312-cp312-win_amd64.whl","host":"download.pytorch.org","ex":"BSD-3-Clause",
+            "notices":[["PyTorch.LICENSE.txt","https://raw.githubusercontent.com/pytorch/pytorch/v2.9.1/LICENSE","966a609b61e537d94133d6dfbcf9d0a9a1c04e5a"],
+                       ["PyTorch.NOTICE.txt","https://raw.githubusercontent.com/pytorch/pytorch/v2.9.1/NOTICE","6effb8b5d70709f90835f2f5d646352fd77b6943"]]},
+           {"n":"torchvision-0.24.1+cu130-cp312-cp312-win_amd64.whl","kind":"whl","id":"torchvision","v":"0.24.1+cu130","b":8928138,
+            "sha":"d31ceaded0d9b737471fa680ccd9e1acb6d5f0f70f03ef3a8d786a99c79da7cf",
+            "s":"https://download.pytorch.org/whl/cu130/torchvision-0.24.1%2Bcu130-cp312-cp312-win_amd64.whl","host":"download.pytorch.org","ex":"BSD-3-Clause",
+            "notices":[["TorchVision.LICENSE.txt","https://raw.githubusercontent.com/pytorch/vision/v0.24.1/LICENSE","1edcf92c3317b90fedd187e2eaad101bd1c1efc5"]]},
+           {"n":"comfy_kitchen-0.2.40-cp312-abi3-win_amd64.whl","kind":"whl","id":"comfy-kitchen","v":"0.2.40","b":64015779,
+            "sha":"f40547824b2a0ad3425d10946d2fe2a5ba8595cb53361991c914bda4addccfb5",
+            "s":"https://files.pythonhosted.org/packages/f1/82/133fadabcc038d59d3220823633824ec731e7a8b2e543ab4544b09537357/comfy_kitchen-0.2.40-cp312-abi3-win_amd64.whl","host":"files.pythonhosted.org","ex":"Apache-2.0",
+            "notices":[["ComfyKitchen.LICENSE.txt","https://raw.githubusercontent.com/Comfy-Org/comfy-kitchen/v0.2.40/LICENSE","8847637261d5706d1dc56b38b252b0abbac54218"]]},
+           {"n":"av-19.1.0-cp312-abi3-win_amd64.whl","kind":"whl","id":"av","v":"19.1.0","b":30079904,
+            "sha":"08f65c244f6101d295d0562d7fccec842322c6835559054408d5a07a47b85bd7",
+            "s":"https://files.pythonhosted.org/packages/6b/d0/e684dc38aa450adc3734d3fd757d331728a90cb3e14812199ab874b7ed5d/av-19.1.0-cp312-abi3-win_amd64.whl","host":"files.pythonhosted.org","ex":"BSD-3-Clause",
+            "notices":[["PyAV.LICENSE.txt","https://raw.githubusercontent.com/PyAV-Org/PyAV/v19.1.0/LICENSE.txt","9db1661e7d701c7fd262ed77efc2acc3831e41a2"]]}
+          ]''')
+          stage = Path("stage")
+          norm = lambda s: re.sub(r"[-_.]+", "-", s).lower()
+
+          def fetch(row):
+              dest = stage / row["n"]
+              h256, h512, total = hashlib.sha256(), hashlib.sha512(), 0
+              with urlopen(Request(row["s"], headers={"User-Agent": "runtime-mirror"}), timeout=60) as r, open(dest, "wb") as out:
+                  assert urlsplit(r.geturl()).netloc == row["host"], "unexpected redirect host"
+                  while chunk := r.read(8 << 20):
+                      total += len(chunk)
+                      assert total <= row["b"], "file larger than pinned size"
+                      h256.update(chunk); h512.update(chunk); out.write(chunk)
+              assert total == row["b"], f"size {total} != {row['b']}"
+              if "sha" in row:
+                  assert h256.hexdigest() == row["sha"], "sha256 mismatch"
+              else:
+                  assert base64.b64encode(h512.digest()).decode() == row["sha512_b64"], "NuGet SHA512 mismatch"
+              row["sha256"] = h256.hexdigest()
+              return dest
+
+          def inspect(row, path):
+              with ZipFile(path) as z:
+                  assert z.testzip() is None, "corrupt archive member"
+                  names = z.namelist()
+                  if row["kind"] == "whl":
+                      meta = [n for n in names if n.count("/") == 1 and n.endswith(".dist-info/METADATA")]
+                      assert len(meta) == 1, "unexpected METADATA"
+                      m = BytesParser().parsebytes(z.read(meta[0]))
+                      assert norm(m["Name"]) == norm(row["id"]) and m["Version"] == row["v"], f"identity {m['Name']} {m['Version']}"
+                      claims = m.get_all("License-Expression", [])
+                      print("  METADATA License-Expression:", claims or "(none)", "| License:", (m.get("License") or "")[:60].replace("\n", " "))
+                      assert not claims or claims == [row["ex"]], "conflicting distribution terms"
+                  else:
+                      spec = [n for n in names if "/" not in n and n.endswith(".nuspec")]
+                      assert len(spec) == 1
+                      root = ET.fromstring(z.read(spec[0]))
+                      md = next(e for e in root if e.tag.endswith("metadata"))
+                      get = lambda t: next((e.text for e in md if e.tag.endswith(t)), None)
+                      assert get("id").lower() == row["id"] and get("version") == row["v"], "nuspec identity"
+                      assert get("authors") == "Python Software Foundation", "nuspec authors"
+                  embedded = [n for n in names if re.search(r"(^|/)(licen[cs]e|copying|notice)[^/]*$", n, re.I)]
+                  assert embedded, "no embedded license notice in package"
+                  print("  embedded notices:", len(embedded), embedded[:6])
+
+          def notice(fname, url, blob):
+              with urlopen(url, timeout=30) as r:
+                  assert urlsplit(r.geturl()).netloc == "raw.githubusercontent.com"
+                  data = r.read(200_001)
+              assert 0 < len(data) <= 200_000
+              assert hashlib.sha1(f"blob {len(data)}".encode() + b"\0" + data).hexdigest() == blob, f"{fname}: publisher notice changed"
+              (stage / fname).write_bytes(data)
+
+          for row in entries:
+              print("FETCH", row["n"], flush=True)
+              path = fetch(row)
+              inspect(row, path)
+              for fname, url, blob in row["notices"]:
+                  notice(fname, url, blob)
+              print("PASS", row["n"], row["sha256"], row["ex"], flush=True)
+
+          files = sorted(p for p in stage.iterdir())
+          def sha(p):
+              h = hashlib.sha256()
+              with open(p, "rb") as f:
+                  while c := f.read(8 << 20): h.update(c)
+              return h.hexdigest()
+          (stage / "SHA256SUMS").write_text("".join(f"{sha(p)}  {p.name}\n" for p in files), encoding="ascii")
+          public = [{"filename": r["n"], "bytes": r["b"], "sha256": r["sha256"], "upstream": r["s"], "license": r["ex"],
+                     "license_notices": [n[0] for n in r["notices"]], "license_notice_sources": [n[1] for n in r["notices"]]} for r in entries]
+          (stage / "manifest.json").write_text(json.dumps(public, indent=2) + "\n", encoding="utf-8")
+          print("VERIFIED_FILES=5")
+          PY
+          cat stage/SHA256SUMS
+      - name: Publish draft, check assets, release, and test public downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: windows-runtime-core-1
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; inspect rather than replace it.'
+            exit 1
+          fi
+          cat > notes.md <<'EOF'
+          Verified, unmodified Windows runtime files used by the Studio installer: CPython 3.12.9 (NuGet), PyTorch 2.9.1+cu130, TorchVision 0.24.1+cu130, ComfyKitchen 0.2.40, and PyAV 19.1.0. Keep the attached publisher license notices with the corresponding files, as listed in the manifest. The installer must carry those notices when it uses these assets; each package also retains its own embedded notices.
+
+          The attached manifest records exact filenames, publisher sources, hashes, and license expressions. This is a partial runtime release, not the installer or the full mirror.
+          EOF
+          gh release create "$TAG" stage/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title 'Verified Windows runtime · core' --notes-file notes.md
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets > draft.json
+          python - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          assets = {x["name"]: x for x in json.loads(Path("draft.json").read_text())["assets"]}
+          sums = dict(reversed(l.split("  ", 1)) for l in Path("stage/SHA256SUMS").read_text().splitlines())
+          local = {p.name for p in Path("stage").iterdir()}
+          assert set(assets) == local, f"Wrong release asset list: {set(assets) ^ local}"
+          for name, digest in sums.items():
+              assert assets[name]["size"] == Path("stage", name).stat().st_size and assets[name]["digest"] == "sha256:" + digest, name
+          print("Draft assets match staged files")
+          PY
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest=false
+          rm -rf stage/*.whl stage/*.nupkg
+          mkdir anonymous
+          while read -r digest filename; do
+            encoded="${filename//+/%2B}"
+            curl -fsSL --retry 3 --retry-all-errors --proto '=https' --max-redirs 4 --max-time 1800 "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$encoded" -o "anonymous/$filename"
+          done < stage/SHA256SUMS
+          (cd anonymous && sha256sum --check ../stage/SHA256SUMS)
+          echo 'Verified public downloads of all five runtime files'
